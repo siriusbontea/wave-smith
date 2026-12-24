@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "Wavesmith",
     short_name: "Wavesmith",
-    description: "Make songs on this computer, and open them from a paired phone.",
+    description: "Make songs, and open them from a paired phone.",
     start_url: "/",
     display: "standalone",
     background_color: "#1c1917",

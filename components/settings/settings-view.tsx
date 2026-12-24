@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Appearance } from "@/components/settings/appearance";
+import { MusicEngine, type MusicEngineState } from "@/components/settings/music-engine";
 import { type OtherServiceState, OtherService, UnusedKeys } from "@/components/settings/other-service";
 import { PhoneAccess } from "@/components/settings/phone-access";
 import { forge, withWavesmithHeaders } from "@/lib/client/api";
@@ -31,6 +32,7 @@ interface SettingsResponse {
     loadedModel: string | null;
     loadedLmModel: string | null;
   };
+  musicEngine?: MusicEngineState;
   lyrics: { available: boolean; model: string };
   mockEngine: boolean;
   measuredGenerationS: number | null;
@@ -163,6 +165,7 @@ export function SettingsView() {
         prompt: "short test jingle for health check",
         variations: 1,
         durationS: 10,
+        test: true,
         idempotencyKey,
       }),
     onSuccess: (result) => {
@@ -177,50 +180,72 @@ export function SettingsView() {
   }
 
   const onPhone = data.client === "phone";
+  // The engine that makes songs now. In demo mode that is the sample clip, whatever is selected.
+  const hosted = data.musicEngine && data.musicEngine.id !== "local" ? data.musicEngine : null;
+  const selectedEngine = data.musicEngine?.selected ?? "local";
 
   return (
     <div className="flex flex-col gap-8" data-testid="settings-page">
       <PhoneAccess />
       <section className="rounded-xl border bg-card p-4">
         <h2 className="font-medium">Engine</h2>
+        {onPhone ? (
+          <p className="mt-3 text-sm text-muted-foreground" data-testid="music-engine-phone">
+            {hosted ? `${hosted.name} makes new songs.` : "New songs are made on the computer."} Change this on the
+            computer.
+            {hosted
+              ? ` Your description and lyrics are sent to ${hosted.company}, and ${hosted.company} charges the owner's account for each variation.`
+              : ""}
+          </p>
+        ) : data.musicEngine ? (
+          <MusicEngine state={data.musicEngine} demo={data.mockEngine} save={patchSettings} />
+        ) : null}
         <dl className="mt-3 grid gap-2 text-sm">
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">Status</dt>
-            <dd className="capitalize">{data.engine.state}</dd>
+            <dd className="capitalize">{hosted ? (hosted.problem ? "No key" : "Key set") : data.engine.state}</dd>
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-muted-foreground">Model</dt>
             <dd>{data.engine.loadedModel ?? "—"}</dd>
           </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">LM</dt>
-            <dd>{data.engine.loadedLmModel ?? "—"}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">Extend model</dt>
-            <dd>
-              {data.mockEngine
-                ? `${data.extend?.model ?? "acestep-v15-base"} (demo — weights not loaded)`
-                : data.extend?.ready
-                  ? `${data.extend.model} on disk`
-                  : `${data.extend?.model ?? "acestep-v15-base"} not downloaded`}
-            </dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">Measured gen time</dt>
-            <dd>
-              {data.measuredGenerationS == null
-                ? "Not measured on this computer"
-                : `~${data.measuredGenerationS}s per 30s song`}
-            </dd>
-          </div>
+          {hosted ? null : (
+            <>
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">LM</dt>
+                <dd>{data.engine.loadedLmModel ?? "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">Extend model</dt>
+                <dd>
+                  {data.mockEngine
+                    ? `${data.extend?.model ?? "acestep-v15-base"} (demo — weights not loaded)`
+                    : data.extend?.ready
+                      ? `${data.extend.model} on disk`
+                      : `${data.extend?.model ?? "acestep-v15-base"} not downloaded`}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">Measured gen time</dt>
+                <dd>
+                  {data.measuredGenerationS == null
+                    ? "Not measured on this computer"
+                    : `~${data.measuredGenerationS}s per 30s song`}
+                </dd>
+              </div>
+            </>
+          )}
         </dl>
         {data.mockEngine ? (
           <p className="mt-3 text-sm text-amber-950 dark:text-amber-100" role="status">
             Demo mode is on. Songs are a sample clip, not music this computer generated.
           </p>
         ) : null}
-        {onPhone ? (
+        {hosted ? (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Test generation is only for the engine on this computer, so a test never costs money.
+          </p>
+        ) : onPhone ? (
           <p className="mt-3 text-sm text-muted-foreground">Test generation runs on your Mac.</p>
         ) : (
           <Button
@@ -242,9 +267,9 @@ export function SettingsView() {
       <section className="rounded-xl border bg-card p-4" data-testid="connection-settings">
         <h2 className="font-medium">Connection</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Local only is the default and works with no network and no key. Grok hybrid can draft
-          lyrics and a tempo, key, and structure, and so can another service with your own key. The
-          song itself is still forged here.
+          This is about writing lyrics. Local only is the default and works with no network and no key. Grok hybrid can draft
+          lyrics and a tempo, key, and structure, and so can another service with your own key. These
+          only write words. Music engine, above, decides where the song is made.
         </p>
         {onPhone ? (
           <p className="mt-4 text-sm text-muted-foreground">
@@ -297,13 +322,16 @@ export function SettingsView() {
         ) : null}
         {data.connection?.lyricsPolicy === "unrestricted" ? (
           <p className="mt-3 text-sm text-muted-foreground" role="status">
-            Unrestricted keeps Grok and every other service out of the path, even if one is selected. Your lyrics go to
-            the local engine as written. Wavesmith does not add a content filter.
+            Unrestricted keeps Grok and every other lyrics service out of the path, even if one is selected.{" "}
+            {hosted
+              ? `It does not change the music engine: your lyrics are sent to ${hosted.company}, which applies its own rules.`
+              : "Your lyrics go to the local engine as written."}{" "}
+            Wavesmith does not add a content filter.
           </p>
         ) : null}
         {data.connection?.mode === "grok" && !data.connection.grokConfigured ? (
           <p className="mt-3 text-sm" role="status">
-            No key yet, so lyrics stay on this computer.
+            No key yet, so only the local writer can write lyrics.
           </p>
         ) : null}
         {!onPhone && data.connection?.mode === "service" && data.connection.service ? (
@@ -325,7 +353,7 @@ export function SettingsView() {
               ? "Using XAI_API_KEY from the environment. A key saved here is ignored until that variable is unset."
               : data.connection?.grokConfigured
                 ? "A key is saved on this computer (data/xai-api-key). It is never shown again."
-                : "Optional. Leave empty to stay fully offline. Not stored in git."}
+                : "Optional. Not stored in git."}
             {data.connection?.grokModel ? ` Model: ${data.connection.grokModel}.` : ""}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -360,7 +388,11 @@ export function SettingsView() {
         {!onPhone && data.connection?.service ? (
           <UnusedKeys
             state={data.connection.service}
-            shown={data.connection.mode === "service" ? data.connection.service.id : null}
+            inUse={[
+              data.connection.mode === "service" ? data.connection.service.id : null,
+              selectedEngine === "lyria" ? "gemini" : null,
+            ]}
+            elevenLabs={selectedEngine === "elevenlabs" ? null : (data.musicEngine?.keys?.elevenlabs.saved ?? null)}
             xaiSaved={data.connection.mode === "service" && data.connection.grokKeySource === "file"}
             save={patchSettings}
           />

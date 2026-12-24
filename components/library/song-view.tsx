@@ -34,6 +34,7 @@ import { NOTES_SETUP, PARTS_SETUP } from "@/lib/setup-hints";
 import { usePlayer } from "@/lib/audio/store";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
+import { hostedEngineOfSong } from "@/lib/engine/hosted-catalog";
 import { formatDate, formatTime } from "@/lib/format";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
@@ -270,6 +271,7 @@ export function SongView({ id }: { id: string }) {
   }
 
   const isCurrent = current?.id === song.id;
+  const madeBy = hostedEngineOfSong(song.model);
 
   return (
     <div className="flex flex-col gap-8" data-testid="song-view">
@@ -282,6 +284,7 @@ export function SongView({ id }: { id: string }) {
             {health?.mockEngine ? " · sample clip" : ""}
             {song.bpm ? ` · ${song.bpm} bpm` : ""}
             {song.keyScale ? ` · ${song.keyScale}` : ""}
+            {madeBy ? ` · made by ${madeBy}` : ""}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             <Button

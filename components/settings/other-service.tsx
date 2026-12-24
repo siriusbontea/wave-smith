@@ -17,14 +17,16 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LYRIC_SERVICES, SERVICE_IDS, type ServiceId, whatIsSent } from "@/lib/providers/catalog";
 
+export interface KeyState {
+  source: "env" | "file" | "none";
+  lastFour: string | null;
+  /** A key file on this computer, used or not. */
+  saved: { lastFour: string | null } | null;
+}
+
 interface Setup {
   model: string;
-  key: {
-    source: "env" | "file" | "none";
-    lastFour: string | null;
-    /** A key file on this computer, used or not. */
-    saved: { lastFour: string | null } | null;
-  };
+  key: KeyState;
 }
 
 /** GET /api/settings → connection.service. A phone gets the first three only. */
@@ -37,9 +39,9 @@ export interface OtherServiceState {
   setups?: Record<ServiceId, Setup>;
 }
 
-type Save = (body: Record<string, unknown>) => Promise<{ keyRemoved?: boolean }>;
+export type Save = (body: Record<string, unknown>) => Promise<{ keyRemoved?: boolean }>;
 
-function Out({ href, children }: { href: string; children: React.ReactNode }) {
+export function Out({ href, children }: { href: string; children: React.ReactNode }) {
   return (
     <a
       href={href}
@@ -52,7 +54,7 @@ function Out({ href, children }: { href: string; children: React.ReactNode }) {
   );
 }
 
-function useSave(save: Save) {
+export function useSave(save: Save) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: save,
@@ -102,7 +104,7 @@ export function OtherService({
       ) : null}
       <p className="text-sm font-medium" role="status" data-testid="service-status">
         {state.missing
-          ? `${state.missing} Until that is done, lyrics stay on this computer.`
+          ? `${state.missing} Until that is done, only the local writer can write lyrics.`
           : unrestricted
             ? "Set up, but not used while lyrics are unrestricted."
             : "Set up. The key and the model are not checked until you ask for lyrics on Create."}
@@ -197,11 +199,8 @@ function ServiceFields({ id, setup, address, save }: { id: ServiceId; setup: Set
           className="max-w-sm"
         />
         <p className="text-xs text-muted-foreground" data-testid="service-key-note">
-          {setup.key.source === "env"
-            ? `Using ${info.keyEnv} from the environment${ending(setup.key.lastFour)}. A key saved here is ignored until that variable is unset.`
-            : setup.key.saved
-              ? `A key is saved on this computer${ending(setup.key.lastFour)}. It is never shown again.`
-              : "The key is saved in a file on this computer that is closed to other accounts. Some external drives do not enforce that."}{" "}
+          <SavedKeyNote state={setup.key} keyEnv={info.keyEnv} />{" "}
+          {id === "gemini" ? "Google Lyria, under Music engine, uses the same key. " : ""}
           {info.keyUrl ? <Out href={info.keyUrl}>Get a key from {info.label}</Out> : null}
         </p>
       </div>
@@ -224,6 +223,15 @@ function ServiceFields({ id, setup, address, save }: { id: ServiceId; setup: Set
   );
 }
 
+export function SavedKeyNote({ state, keyEnv }: { state: KeyState; keyEnv: string }) {
+  if (state.source === "env") {
+    return `Using ${keyEnv} from the environment${ending(state.lastFour)}. A key saved here is ignored until that variable is unset.`;
+  }
+  return state.saved
+    ? `A key is saved on this computer${ending(state.lastFour)}. It is never shown again.`
+    : "The key is saved in a file on this computer that is closed to other accounts. Some external drives do not enforce that.";
+}
+
 function ending(lastFour: string | null): string {
   return lastFour ? ` (ends in ${lastFour})` : "";
 }
@@ -231,25 +239,34 @@ function ending(lastFour: string | null): string {
 /** Saved keys that nothing else on this card shows, so none is forgotten on disk. */
 export function UnusedKeys({
   state,
-  shown,
+  inUse,
   xaiSaved,
+  elevenLabs,
   save,
 }: {
   state: OtherServiceState;
-  /** The service whose own key box is on screen. */
-  shown: ServiceId | null;
+  /** Services whose key box is on screen, or whose key the music engine uses. */
+  inUse: ReadonlyArray<ServiceId | null>;
   /** True when an xAI key is saved and its box is not on screen. */
   xaiSaved: boolean;
+  /** A saved ElevenLabs key while its box is not on screen. */
+  elevenLabs: KeyState["saved"];
   save: Save;
 }) {
   const remove = useSave(save);
   const rows = SERVICE_IDS.flatMap((id) => {
     const saved = state.setups?.[id].key.saved;
-    return saved && id !== shown
+    return saved && !inUse.includes(id)
       ? [{ label: LYRIC_SERVICES[id].label, lastFour: saved.lastFour, body: { serviceSetup: { service: id, clearApiKey: true } } }]
       : [];
   });
-  const all = [...rows, ...(xaiSaved ? [{ label: "xAI", lastFour: null, body: { clearXaiApiKey: true } }] : [])];
+  const all = [
+    ...rows,
+    ...(elevenLabs
+      ? [{ label: "ElevenLabs", lastFour: elevenLabs.lastFour, body: { clearElevenLabsApiKey: true } }]
+      : []),
+    ...(xaiSaved ? [{ label: "xAI", lastFour: null, body: { clearXaiApiKey: true } }] : []),
+  ];
   if (all.length === 0) return null;
   return (
     <div className="mt-4 grid gap-2" data-testid="unused-keys">

@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 export const metadata: Metadata = {
   title: "Wavesmith",
   description:
-    "Local-first AI music studio — describe a song, get full tracks with vocals. 100% on your machine.",
+    "Local-first AI music studio — describe a song, get full tracks with vocals.",
   applicationName: "Wavesmith",
   appleWebApp: {
     capable: true,

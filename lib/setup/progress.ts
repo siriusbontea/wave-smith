@@ -53,6 +53,10 @@ export function setupBlocksStudio(view: SetupView): boolean {
   return view.running || view.phase === "failed" || view.phase === "stopped";
 }
 
+/** The installer closes its own page when it ends, and a paid song would be lost with it. */
+export const NO_HOSTED_FORGE_DURING_SETUP =
+  "Setup is still running on the computer. Wavesmith may close when setup ends, and a song you pay for would be lost. Forge after setup has finished.";
+
 export function setupNextStep(view: SetupView): string | null {
   if (view.phase !== "failed" && view.phase !== "stopped") return null;
   return "Next: open Terminal and run the installer again. It is safe to run twice. Your songs stay put.";

@@ -13,19 +13,41 @@
  *     insert one songs row per take (shared variationGroupId) → job succeeded
  *   → on failure/timeout: job failed with an actionable message.
  *
+ * A hosted engine makes one take at a time, and each may be charged. Every take
+ * is saved as it arrives (file, song row and job result together). A job that
+ * then ends early is "succeeded" with `result.message` saying what is missing:
+ * there are songs to open, and the queue strip shows the message as a warning.
+ * With no song it is "failed". The local engine stays all or nothing.
+ *
+ * Which engine: asked once, when a generate job starts (lib/engine/choice.ts).
+ * The choice at the time of the click is stored with the job, and a job goes to
+ * a hosted service only when both agree: switching engines must not send a
+ * waiting song to a company the person had not chosen for it.
+ *
  * Restart semantics (spec §8): on boot, re-enqueue rows left "queued" and fail
  * orphaned "running" rows — the engine task they were tracking is lost to us
  * (its in-memory store may also have restarted), so honesty beats guessing.
+ * A job for a hosted service is never sent, or sent again, by a restart.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { asc, and, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { getEngineClient } from "@/lib/engine";
+import { hostedEngineInUse, resolveEngine } from "@/lib/engine/choice";
+import { explainStop } from "@/lib/engine/hosted";
+import {
+  HOSTED_ENGINES,
+  isHostedEngineId,
+  needsLocalEngine,
+  type HostedEngineId,
+  type MusicEngine,
+} from "@/lib/engine/hosted-catalog";
 import {
   EngineOfflineError,
   type EngineClient,
+  type EngineTake,
+  type EngineTaskStatus,
   type GenerateRequest,
 } from "@/lib/engine/types";
 import { env } from "@/lib/env";
@@ -34,7 +56,7 @@ import { alignLyrics } from "@/lib/audio/align";
 import { transcribeToMidi, type MidiSource } from "@/lib/audio/basic-pitch";
 import { getSong, listStemsForSong, songAudioAbsPath } from "@/lib/songs/queries";
 import { padSilenceSeconds, probeDurationSeconds, removePaddedFile } from "@/lib/audio/ffmpeg";
-import { prepareGenerateJob } from "@/lib/queue/prepare-generate";
+import { prepareGenerateJob, type PreparedGenerateJob } from "@/lib/queue/prepare-generate";
 import { DEMO_EDIT_NOTE, EXTEND_LENGTH_ERROR, extendGrew } from "@/lib/songs/extend-check";
 import {
   BASE_DIT_MODEL,
@@ -44,6 +66,8 @@ import {
   TURBO_DIT_MODEL,
   baseModelOnDisk,
 } from "@/lib/engine/base-model";
+import { NO_HOSTED_FORGE_DURING_SETUP } from "@/lib/setup/progress";
+import { readSetupStatus } from "@/lib/setup/status";
 import { timingsToLrc } from "@/lib/lyrics/timings";
 import { matchesIdempotencyKey, readIdempotencyKey } from "@/lib/queue/idempotency";
 
@@ -65,6 +89,8 @@ export interface GenerateJobPayload {
   seed?: number;
   /** Same key inside the idempotency window is one click, not a second song. */
   idempotencyKey?: string;
+  /** The engine selected in Settings when the job was queued, or the one that ran it. Set by the queue. */
+  musicEngine?: MusicEngine;
   /**
    * Section repaint or extend. The route fills srcAudioPath from the library
    * row — clients never send a filesystem path.
@@ -108,6 +134,7 @@ export interface EnqueueResult {
 }
 
 export interface QueueOptions {
+  /** Use this one for every job (tests). Otherwise Settings decides. */
   engine?: EngineClient;
   /** Engine poll interval (default 1000 ms; tests use ~10 ms). */
   pollMs?: number;
@@ -117,15 +144,18 @@ export interface QueueOptions {
 }
 
 export class Queue {
-  private engine: EngineClient;
+  private fixedEngine: EngineClient | undefined;
   private pollMs: number;
   private timeoutMs: number;
   private working = false;
   /** Ephemeral per-job stage text for the UI (lost on restart — progress isn't). */
   readonly stages = new Map<string, string>();
+  /** The hosted job that is running, once its task exists. */
+  private hostedTask: { jobId: string; engine: EngineClient; taskId: string } | null = null;
+  private stopAsked = new Set<string>();
 
   constructor(opts: QueueOptions = {}) {
-    this.engine = opts.engine ?? getEngineClient();
+    this.fixedEngine = opts.engine;
     this.pollMs = opts.pollMs ?? 1000;
     this.timeoutMs = opts.timeoutMs ?? 900_000;
     this.recover();
@@ -133,6 +163,7 @@ export class Queue {
 
   /** Boot recovery — see module header. */
   private recover(): void {
+    this.recoverHosted();
     db.update(schema.jobs)
       .set({
         status: "failed",
@@ -143,6 +174,63 @@ export class Queue {
       .run();
     // queued rows simply remain queued; ensureWorker() below picks them up.
     this.ensureWorker();
+  }
+
+  /** Jobs for a hosted service: say what may be charged, keep what was saved, send nothing. */
+  private recoverHosted(): void {
+    for (const status of ["queued", "running"] as const) {
+      for (const job of db.select().from(schema.jobs).where(eq(schema.jobs.status, status)).all()) {
+        const hosted = hostedEngineOfJob(job);
+        if (!hosted) continue;
+        const { name, company } = HOSTED_ENGINES[hosted];
+        if (status === "queued") {
+          this.fail(
+            job.id,
+            `Wavesmith was restarted before this song was started, so nothing was sent to ${name}. Forge it again if you still want it.`,
+          );
+          continue;
+        }
+        const saved = readSaved(job.result);
+        if (saved && saved.songIds.length > 0) {
+          this.finishHosted(
+            job.id,
+            saved,
+            `Wavesmith was restarted before the rest was finished. Any song that was not saved yet is lost, and ${company} may still charge for it.`,
+          );
+        } else {
+          this.fail(
+            job.id,
+            `Wavesmith was restarted while ${name} was making this. No song was saved, and ${company} may still charge for this forge. Forging again sends a new request.`,
+          );
+        }
+      }
+    }
+  }
+
+  private fail(jobId: string, error: string): void {
+    db.update(schema.jobs)
+      .set({ status: "failed", error, finishedAt: Date.now() })
+      .where(eq(schema.jobs.id, jobId))
+      .run();
+  }
+
+  /**
+   * Ends a forge with a hosted engine. Local jobs cannot be stopped: they cost
+   * nothing, and the local engine has no way to give up on a task.
+   */
+  stop(jobId: string): "stopping" | "missing" | "finished" | "local" {
+    const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId)).get();
+    if (!job) return "missing";
+    if (job.status !== "queued" && job.status !== "running") return "finished";
+    const hosted = hostedEngineOfJob(job);
+    if (!hosted) return "local";
+    if (job.status === "queued") {
+      this.fail(jobId, explainStop("stopped", "nothing", hosted));
+    } else {
+      this.stopAsked.add(jobId);
+      if (this.hostedTask?.jobId === jobId) this.hostedTask.engine.stop?.(this.hostedTask.taskId);
+    }
+    return "stopping";
   }
 
   enqueue(type: "generate", payload: GenerateJobPayload): string;
@@ -165,7 +253,9 @@ export class Queue {
     type: "generate" | "stems" | "midi" | "align",
     payload: GenerateJobPayload | StemsJobPayload | MidiJobPayload | AlignJobPayload,
   ): EnqueueResult {
-    const serialized = JSON.stringify(payload);
+    const serialized = JSON.stringify(
+      type === "generate" ? { ...payload, musicEngine: hostedEngineInUse() ?? "local" } : payload,
+    );
     const incomingKey = readIdempotencyKey(serialized);
     if (incomingKey) {
       const now = Date.now();
@@ -266,6 +356,7 @@ export class Queue {
         .run();
     } finally {
       this.stages.delete(job.id);
+      this.stopAsked.delete(job.id);
     }
   }
 
@@ -273,12 +364,19 @@ export class Queue {
     // 1. Engine readiness. A lazily-booted engine needs the explicit warm-up
     //    (thread-executor path keeps /health live; pins the 1.7B LM).
     this.stages.set(jobId, "Checking engine...");
-    const health = await this.engine.health();
+    const { engine, hosted } = this.fixedEngine ? { engine: this.fixedEngine, hosted: null } : resolveEngine();
+    const editing = payload.edit;
+    if (hosted) refuseForHosted(payload, hosted);
+    else if (isHostedEngineId(payload.musicEngine)) {
+      // Switched back while it waited. From here on this is a local job.
+      payload.musicEngine = "local";
+      db.update(schema.jobs).set({ payload: JSON.stringify(payload) }).where(eq(schema.jobs.id, jobId)).run();
+    }
+    const health = await engine.health();
     if (health.state === "offline") {
-      throw new EngineOfflineError();
+      throw health.problem ? new Error(health.problem) : new EngineOfflineError();
     }
 
-    const editing = payload.edit;
     const extending = editing?.kind === "extend";
     // Extend swaps slot 1 to base (one DiT resident). A prior warmUp would
     // load turbo only to unload it. useDitModel also pins the 1.7B LM.
@@ -289,18 +387,18 @@ export class Queue {
         throw new Error(BASE_MODEL_MISSING);
       }
       this.stages.set(jobId, "Loading the base model for Extend. Turbo is unloaded so both are not in memory.");
-      await this.engine.useDitModel(BASE_DIT_MODEL);
+      await engine.useDitModel(BASE_DIT_MODEL);
       restoreTurbo = true;
-    } else if (!health.modelsInitialized || !health.llmInitialized) {
+    } else if (!hosted && (!health.modelsInitialized || !health.llmInitialized)) {
       // Warm up when EITHER component is missing: skipping warmUp while only the
       // LM is unloaded would let the engine lazy-load the small 0.6B model
       // instead of the pinned 1.7B (the silent-downgrade trap, ENGINE_NOTES §2).
       this.stages.set(jobId, "Warming up the engine (first run takes a minute)...");
-      await this.engine.warmUp();
+      await engine.warmUp();
     }
 
     try {
-      await this.runGenerateBody(jobId, payload, editing, extending, (filePath) => {
+      await this.runGenerateBody(jobId, engine, hosted, payload, editing, extending, (filePath) => {
         paddedPath = filePath;
       });
     } finally {
@@ -308,7 +406,7 @@ export class Queue {
       if (restoreTurbo) {
         this.stages.set(jobId, "Restoring the turbo model...");
         try {
-          await this.engine.useDitModel(TURBO_DIT_MODEL);
+          await engine.useDitModel(TURBO_DIT_MODEL);
         } catch (err) {
           console.error("[queue] failed to restore turbo after extend:", err);
         }
@@ -318,6 +416,8 @@ export class Queue {
 
   private async runGenerateBody(
     jobId: string,
+    engine: EngineClient,
+    hosted: HostedEngineId | null,
     payload: GenerateJobPayload,
     editing: GenerateJobPayload["edit"],
     extending: boolean,
@@ -383,21 +483,55 @@ export class Queue {
           }
         : {}),
     };
-    const { taskId } = await this.engine.generate(req);
+    if (hosted) {
+      // Queued before setup was started again: the installer may close this app when it ends.
+      if (readSetupStatus(env.dataDir).running) throw new Error(`${NO_HOSTED_FORGE_DURING_SETUP} Nothing was sent.`);
+      if (this.stopAsked.has(jobId)) throw new Error(explainStop("stopped", "nothing", hosted));
+      if (hostedEngineInUse() !== hosted) throw new Error(explainStop("switched", "nothing", hosted));
+    }
+    const { taskId } = await engine.generate(req);
+    try {
+      if (hosted) {
+        this.hostedTask = { jobId, engine, taskId };
+        if (this.stopAsked.has(jobId)) engine.stop?.(taskId);
+        await this.collectHosted(jobId, taskId, { engine, hosted, payload, forge, variations });
+      } else {
+        await this.collect(jobId, taskId, { engine, payload, forge, seeds, variations, parentTitle });
+      }
+    } finally {
+      this.hostedTask = null;
+      // Also after a timeout: a hosted request must not go on being paid for.
+      engine.release?.(taskId);
+    }
+  }
+
+  /** Waits for the task, then saves its takes. */
+  private async collect(
+    jobId: string,
+    taskId: string,
+    context: {
+      engine: EngineClient;
+      payload: GenerateJobPayload;
+      forge: PreparedGenerateJob;
+      seeds: number[];
+      variations: number;
+      parentTitle: string | null;
+    },
+  ): Promise<void> {
+    const { engine, payload, forge, seeds, variations, parentTitle } = context;
+    const editing = payload.edit;
 
     // 3. Poll to terminal state, persisting progress for the queue-strip UI.
     //    Transient poll failures are tolerated (a multi-minute render must not
     //    die because one 1s status request hiccuped) — only consecutive
     //    failures beyond the budget fail the job.
-    const deadline = Date.now() + this.timeoutMs;
+    const deadline = Date.now() + Math.max(this.timeoutMs, engine.taskBudgetMs?.(variations) ?? 0);
     let consecutivePollFailures = 0;
-    let status = await this.engine.getTask(taskId);
+    let status = await engine.getTask(taskId);
     for (;;) {
       if (status.state !== "queued" && status.state !== "running") break;
       if (Date.now() > deadline) {
-        throw new Error(
-          "Generation timed out — the engine may have restarted mid-job. Try forging again.",
-        );
+        throw new Error("Generation timed out — the engine may have restarted mid-job. Try forging again.");
       }
       db.update(schema.jobs)
         .set({ progress: status.progress })
@@ -406,7 +540,7 @@ export class Queue {
       if (status.stage) this.stages.set(jobId, status.stage);
       await sleep(this.pollMs);
       try {
-        status = await this.engine.getTask(taskId);
+        status = await engine.getTask(taskId);
         consecutivePollFailures = 0;
       } catch (err) {
         consecutivePollFailures += 1;
@@ -438,7 +572,7 @@ export class Queue {
         const absPath = path.join(env.audioDir, relPath);
         fs.mkdirSync(path.dirname(absPath), { recursive: true });
         createdDirs.push(path.dirname(absPath)); // track BEFORE download: a failed take's dir is litter too
-        await this.engine.downloadAudio(take.fileUrl, absPath);
+        await engine.downloadAudio(take.fileUrl, absPath);
         staged.push({ songId, relPath, absPath });
       }
     } catch (err) {
@@ -490,7 +624,7 @@ export class Queue {
           id: songId,
           title,
           prompt: forge.prompt,
-          lyrics: payload.instrumental ? null : (take.finalLyrics ?? forge.lyrics ?? null),
+          lyrics: payload.instrumental ? null : (take.finalLyrics ?? (forge.lyrics || null)),
           tags,
           bpm: take.bpm !== null ? Math.round(take.bpm) : null,
           keyScale: take.keyScale,
@@ -525,6 +659,127 @@ export class Queue {
             : {}),
         }),
         songId: songIds[0] ?? null,
+        finishedAt: Date.now(),
+      })
+      .where(eq(schema.jobs.id, jobId))
+      .run();
+  }
+
+  /**
+   * Waits for a hosted task and saves each take as soon as it is whole. What is
+   * saved stays saved, whatever happens to the next take or to Wavesmith.
+   */
+  private async collectHosted(
+    jobId: string,
+    taskId: string,
+    context: {
+      engine: EngineClient;
+      hosted: HostedEngineId;
+      payload: GenerateJobPayload;
+      forge: PreparedGenerateJob;
+      variations: number;
+    },
+  ): Promise<void> {
+    const { engine, hosted, payload, forge, variations } = context;
+    const saved: SavedTakes = { songIds: [], variationGroupId: crypto.randomUUID(), requested: variations };
+    const deadline = Date.now() + Math.max(this.timeoutMs, engine.taskBudgetMs?.(variations) ?? 0);
+    let seen = 0;
+    let timedOut = false;
+    let status: EngineTaskStatus;
+
+    for (;;) {
+      status = await engine.getTask(taskId);
+      for (const take of status.takes.slice(seen)) {
+        seen += 1;
+        try {
+          await this.saveHostedTake(jobId, engine, take, saved, payload, forge);
+        } catch (err) {
+          console.error("[queue] could not save a finished take:", err);
+          engine.stop?.(taskId);
+        }
+      }
+      if (status.state === "succeeded" || status.state === "failed") break;
+      if (Date.now() > deadline) {
+        // Hang up, then look once more: a take may have arrived meanwhile.
+        if (Date.now() > deadline + 60_000) break;
+        timedOut = true;
+        engine.stop?.(taskId);
+      }
+      db.update(schema.jobs).set({ progress: status.progress }).where(eq(schema.jobs.id, jobId)).run();
+      if (status.stage) this.stages.set(jobId, status.stage);
+      await sleep(this.pollMs);
+    }
+
+    if (saved.songIds.length >= variations) return this.finishHosted(jobId, saved, null);
+    const reason = explainShortfall(status, { hosted, asked: variations, saved: saved.songIds.length, lost: seen - saved.songIds.length, timedOut });
+    if (saved.songIds.length === 0) throw new Error(reason);
+    this.finishHosted(jobId, saved, reason);
+  }
+
+  private async saveHostedTake(
+    jobId: string,
+    engine: EngineClient,
+    take: EngineTake,
+    saved: SavedTakes,
+    payload: GenerateJobPayload,
+    forge: PreparedGenerateJob,
+  ): Promise<void> {
+    const songId = crypto.randomUUID();
+    const relPath = path.join(songId, `take.${take.fileExt}`);
+    const absPath = path.join(env.audioDir, relPath);
+    const title = deriveTitle(forge.prompt, saved.songIds.length, saved.requested);
+    const tags = JSON.stringify(deriveTags(forge.prompt));
+    const songIds = [...saved.songIds, songId];
+    try {
+      fs.mkdirSync(path.dirname(absPath), { recursive: true });
+      await engine.downloadAudio(take.fileUrl, absPath);
+      // The song and the job's record of it: after a crash, both or neither.
+      db.transaction((tx) => {
+        tx.insert(schema.songs)
+          .values({
+            id: songId,
+            title,
+            prompt: forge.prompt,
+            lyrics: payload.instrumental ? null : (take.finalLyrics ?? (forge.lyrics || null)),
+            tags,
+            bpm: take.bpm,
+            keyScale: take.keyScale,
+            timeSignature: take.timeSignature,
+            durationS: take.durationS,
+            // A hosted service is not sent a seed, so there is none to record.
+            seed: null,
+            model: take.ditModel ?? "unknown",
+            variationGroupId: saved.variationGroupId,
+            audioPath: relPath,
+            artSeed: artSeedFor(songId, title, tags),
+            createdAt: Date.now(),
+          })
+          .run();
+        tx.update(schema.jobs)
+          .set({ result: JSON.stringify({ ...saved, songIds }), songId: songIds[0] })
+          .where(eq(schema.jobs.id, jobId))
+          .run();
+      });
+    } catch (err) {
+      fs.rmSync(path.dirname(absPath), { recursive: true, force: true });
+      throw err;
+    }
+    saved.songIds = songIds;
+  }
+
+  /** `reason`: why there are fewer songs than were asked for. */
+  private finishHosted(jobId: string, saved: SavedTakes, reason: string | null): void {
+    const n = saved.songIds.length;
+    const message =
+      reason === null || n >= saved.requested
+        ? null
+        : `${n} of ${saved.requested} songs ${n === 1 ? "was" : "were"} made and saved. ${reason}`;
+    db.update(schema.jobs)
+      .set({
+        status: "succeeded",
+        progress: 1,
+        result: JSON.stringify({ ...saved, ...(message ? { message } : {}) }),
+        songId: saved.songIds[0] ?? null,
         finishedAt: Date.now(),
       })
       .where(eq(schema.jobs.id, jobId))
@@ -698,6 +953,81 @@ export class Queue {
       })
       .where(eq(schema.jobs.id, jobId))
       .run();
+  }
+}
+
+/**
+ * Why there are fewer songs than were asked for. Every song that was not saved
+ * is counted once: it arrived and was lost, its request had no usable answer, or
+ * it was never asked for.
+ */
+export function explainShortfall(
+  status: EngineTaskStatus,
+  run: { hosted: HostedEngineId; asked: number; saved: number; lost: number; timedOut: boolean },
+): string {
+  const { hosted, asked, saved, lost, timedOut } = run;
+  const { name, company } = HOSTED_ENGINES[hosted];
+  const failed = status.state === "failed" && !status.stopped;
+  const ended = status.state === "succeeded" || status.state === "failed";
+  const unanswered = status.unanswered === true || !ended;
+  const slow = `${name} took too long, so Wavesmith stopped waiting. ${company} may still charge for the request.`;
+  const failure = failed ? (status.error ?? `${name} did not send a song.`) : timedOut && unanswered ? slow : null;
+  const left = asked - saved - lost - (failure || unanswered ? 1 : 0);
+
+  if (lost === 0 && !failure) {
+    return timedOut ? "This forge took too long, so no more songs were asked for." : (status.error ?? `${name} did not send a song.`);
+  }
+  if (lost === 0) {
+    if (saved === 0) return failure!;
+    return `Song ${saved + 1} failed${left > 0 ? ", and no more were asked for" : ""}: ${failure}`;
+  }
+  const parts = [
+    `${lost} ${lost === 1 ? "song" : "songs"} arrived but could not be saved. Check the free disk space. ${company} may still charge for ${lost === 1 ? "it" : "them"}.`,
+  ];
+  if (failure) parts.push(`One more failed: ${failure}`);
+  else if (unanswered) parts.push(`One more was still being made when Wavesmith stopped it, and ${company} may still charge for that one.`);
+  if (left > 0) parts.push(`${left} ${left === 1 ? "was" : "were"} not asked for.`);
+  return parts.join(" ");
+}
+
+/** What a hosted job has saved so far. The start of its `result`. */
+interface SavedTakes {
+  songIds: string[];
+  variationGroupId: string;
+  requested: number;
+}
+
+function readSaved(result: string | null): SavedTakes | null {
+  try {
+    const value = JSON.parse(result ?? "null") as Partial<SavedTakes> | null;
+    return Array.isArray(value?.songIds) && typeof value.requested === "number" ? (value as SavedTakes) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The hosted service a job was queued for, or null for work on this computer. */
+export function hostedEngineOfJob(job: { type: string; payload: string }): HostedEngineId | null {
+  if (job.type !== "generate") return null;
+  try {
+    const { musicEngine } = JSON.parse(job.payload) as GenerateJobPayload;
+    return isHostedEngineId(musicEngine) ? musicEngine : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Everything that must not reach a hosted service, refused before anything is sent. */
+function refuseForHosted(payload: GenerateJobPayload, hosted: HostedEngineId): void {
+  if (payload.edit) {
+    throw new Error(
+      needsLocalEngine(payload.edit.kind === "extend" ? "Making a song longer" : "Changing a section", hosted),
+    );
+  }
+  if ((payload.musicEngine ?? "local") !== hosted) {
+    throw new Error(
+      `The music engine was changed to ${HOSTED_ENGINES[hosted].name} while this song was waiting, so nothing was sent there. Forge it again if you want that.`,
+    );
   }
 }
 

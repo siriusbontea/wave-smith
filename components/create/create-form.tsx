@@ -27,10 +27,13 @@ import {
   fetchHealth,
   forge,
   generateLyrics,
+  hostedEngine,
   isAbortError,
   type ForgeParams,
   type LyricsResult,
 } from "@/lib/client/api";
+import { useSetupStatus } from "@/components/setup-gate";
+import { NO_HOSTED_FORGE_DURING_SETUP } from "@/lib/setup/progress";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
 import { sentenceStart } from "@/lib/providers/catalog";
@@ -90,6 +93,9 @@ export function CreateForm() {
     refetchInterval: 3000,
     retry: 2,
   });
+  const hosted = hostedEngine(health);
+  const { data: setup } = useSetupStatus();
+  const waitForSetup = hosted !== null && setup?.running === true;
 
   const [prompt, setPrompt] = useState("");
   const [instrumental, setInstrumental] = useState(false);
@@ -119,11 +125,15 @@ export function CreateForm() {
       toast("Forging…", {
         description: health?.mockEngine
           ? "Demo mode will save the sample clip. It does not generate new audio."
-          : "Track progress in the queue below. Audio stays on this computer.",
+          : hosted
+            ? `Track progress in the queue below. ${hosted.name} makes the song.`
+            : "Track progress in the queue below. Audio stays on this computer.",
       });
     },
     onError: (err) => reportActionError("Couldn't start the forge", err),
   });
+
+  const forgeNote = hosted ? `${hosted.name} makes the song.` : "Forge still runs locally.";
 
   // One click, one request: some writers cost money. The ref is set at once, and
   // `isPending` only after a render, which a fast second click can beat.
@@ -149,7 +159,7 @@ export function CreateForm() {
         setPlanNote(
           bits.length
             ? `Plan from ${writer}: ${bits.join(" · ")}`
-            : `${sentenceStart(writer)} drafted the lyrics. Audio still forges locally.`,
+            : `${sentenceStart(writer)} drafted the lyrics. ${hosted ? `${hosted.name} makes the song.` : "Audio still forges locally."}`,
         );
         if (!bpm.trim() && result.plan.bpm) setBpm(String(result.plan.bpm));
         if (keyScale === "auto" && result.plan.keyScale) {
@@ -168,10 +178,10 @@ export function CreateForm() {
       if (result.notice) {
         toast("Lyrics", { description: result.notice });
       } else if (result.source === "grok" || result.source === "grok-subscription") {
-        toast.success("Lyrics ready", { description: "Grok drafted the words. Forge still runs locally." });
+        toast.success("Lyrics ready", { description: `Grok drafted the words. ${forgeNote}` });
       } else if (result.source === "service" && result.service) {
         toast.success("Lyrics ready", {
-          description: `${sentenceStart(result.service)} drafted the words. Forge still runs locally.`,
+          description: `${sentenceStart(result.service)} drafted the words. ${forgeNote}`,
         });
       }
     },
@@ -225,7 +235,7 @@ export function CreateForm() {
     return params;
   }
 
-  const canForge = prompt.trim().length > 0 && !forgeMutation.isPending && !held.busy && !healthError;
+  const canForge = prompt.trim().length > 0 && !forgeMutation.isPending && !held.busy && !healthError && !waitForSetup;
   const connection = health?.connection;
   const grokReady =
     (connection?.mode === "grok" &&
@@ -239,7 +249,7 @@ export function CreateForm() {
   const lyricsAvailable = (health?.lyrics.available ?? false) || writerName !== null;
   const enhanceReady =
     health?.mockEngine ||
-    (health?.engine.state === "ready" && health.engine.llmInitialized);
+    (!hosted && health?.engine.state === "ready" && health.engine.llmInitialized);
 
   function onForgeKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canForge) {
@@ -272,9 +282,11 @@ export function CreateForm() {
           Write it like you would tell a friend. Press ⌘/Ctrl+Enter to forge.
           {health?.mockEngine
             ? " Demo mode plays a short sample. It does not make a new song."
-            : health
-              ? " Audio is made on this computer."
-              : ""}
+            : hosted
+              ? ` ${hosted.name} makes the song: your description and lyrics are sent to ${hosted.company}, once for each variation.`
+              : health
+                ? " Audio is made on this computer."
+                : ""}
         </p>
 
         <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Song presets">
@@ -397,7 +409,11 @@ export function CreateForm() {
                     {enhanceMutation.isPending ? "Enhancing…" : "Enhance"}
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Ask the local engine to fill in style, tempo, and key.</TooltipContent>
+                <TooltipContent>
+                  {hosted
+                    ? "Enhance needs the music engine on this computer."
+                    : "Ask the local engine to fill in style, tempo, and key."}
+                </TooltipContent>
               </Tooltip>
             </div>
           </div>
@@ -409,7 +425,9 @@ export function CreateForm() {
             placeholder={
               instrumental
                 ? "Instrumental — no lyrics"
-                : "[verse]\nYour lyrics, passed to the engine exactly as written…"
+                : hosted
+                  ? "[verse]\nYour lyrics…"
+                  : "[verse]\nYour lyrics, passed to the engine exactly as written…"
             }
             rows={8}
             disabled={instrumental}
@@ -429,7 +447,16 @@ export function CreateForm() {
               {lyricsNotice}
             </p>
           ) : null}
-          {lyricsNotice ? null : connection?.lyricsPolicy === "unrestricted" &&
+          {lyricsNotice ? null : hosted ? (
+            <p className="text-xs text-muted-foreground" data-testid="hosted-note">
+              {writerName
+                ? `Write with ${writerName} sends your description, style, language and the Explicit choice there. `
+                : ""}
+              Leave lyrics empty and {hosted.company} writes them. Wavesmith does not filter your text, but{" "}
+              {hosted.company} applies its own rules and may refuse. Enhance, section edits and Make it longer need
+              the engine on this computer.
+            </p>
+          ) : connection?.lyricsPolicy === "unrestricted" &&
             (connection.mode === "grok" || connection.mode === "grok-subscription") ? (
             <p className="text-xs text-muted-foreground">
               Unrestricted lyrics stays on this machine — Grok is not used.
@@ -555,6 +582,7 @@ export function CreateForm() {
       <Button
         size="lg"
         data-testid="forge"
+        aria-describedby={hosted ? "forge-cost" : undefined}
         className="ws-cta h-12 text-base font-semibold"
         disabled={!canForge}
         onClick={() => {
@@ -565,6 +593,15 @@ export function CreateForm() {
       >
         {forgeMutation.isPending ? "Starting…" : "Forge"}
       </Button>
+      {waitForSetup ? (
+        <p id="forge-cost" className="text-center text-sm" data-testid="forge-waits" role="status">
+          {NO_HOSTED_FORGE_DURING_SETUP}
+        </p>
+      ) : hosted ? (
+        <p id="forge-cost" className="text-center text-sm text-muted-foreground" data-testid="forge-cost">
+          {`Forge sends ${variations} ${variations === 1 ? "request" : "requests"} to ${hosted.company}, one for each variation. ${hosted.company} charges the key owner's account for each one.`}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -49,13 +49,15 @@ export async function ensureMp3(wavAbsPath: string): Promise<string> {
 
 /**
  * Duration in seconds via ffprobe. Null when ffprobe is missing or the file
- * can't be read — callers decide whether a missing probe is fatal.
+ * can't be read — callers decide whether a missing probe is fatal. `format`
+ * makes ffprobe read the file as that and nothing else.
  */
-export function probeDurationSeconds(filePath: string): Promise<number | null> {
+export function probeDurationSeconds(filePath: string, format?: "mp3" | "wav"): Promise<number | null> {
   return new Promise((resolve) => {
     const proc = spawn("ffprobe", [
       "-v",
       "error",
+      ...(format ? ["-f", format] : []),
       "-show_entries",
       "format=duration",
       "-of",

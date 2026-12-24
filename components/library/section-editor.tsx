@@ -20,6 +20,7 @@ import { alignLyrics, editSong, fetchHealth, fetchJobs, type JobView } from "@/l
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
 import { formatTime } from "@/lib/format";
+import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { detectLyricsLanguage, VOCAL_LANGUAGE_LABELS, VOCAL_LANGUAGES, type VocalLanguage } from "@/lib/lyrics/language";
 import { ALIGNER_SETUP } from "@/lib/setup-hints";
 import type { LyricTimings } from "@/lib/lyrics/timings";
@@ -110,6 +111,8 @@ export function SectionEditor({
     queryFn: ({ signal }) => fetchHealth(signal),
     staleTime: 15_000,
   });
+  // Only the engine on this computer can change a finished song.
+  const hostedId = health?.musicEngine && health.musicEngine.id !== "local" ? health.musicEngine.id : null;
   const baseReady = health?.extend?.ready ?? health?.mockEngine ?? false;
 
   const alignJob = jobs?.find(
@@ -153,7 +156,7 @@ export function SectionEditor({
   });
 
   const busy = editMutation.isPending || held.busy || !!active || alignMutation.isPending || !!alignJob;
-  const canEdit = durationS != null && durationS > 0 && !busy;
+  const canEdit = durationS != null && durationS > 0 && !busy && !hostedId;
   const timingNote =
     timeline.source === "aligned"
       ? "Cuts follow the timed vocal."
@@ -184,6 +187,11 @@ export function SectionEditor({
           </Button>
           <p className="text-xs text-muted-foreground">These lyric edits are not saved yet.</p>
         </div>
+      ) : null}
+      {hostedId ? (
+        <p className="mt-3 text-sm" role="status" data-testid="hosted-edit-note">
+          {needsLocalEngine("Changing a section or making a song longer", hostedId)}
+        </p>
       ) : null}
       {durationS == null ? (
         <p className="mt-3 text-sm text-destructive" role="status">
@@ -377,7 +385,7 @@ export function SectionEditor({
             new file is not longer, nothing is saved.
           </p>
         </details>
-        {health && !baseReady ? (
+        {health && !baseReady && !hostedId ? (
           <div className="mt-2 text-sm" role="status">
             <p>Making it longer needs an extra download. Ask whoever set up Wavesmith to finish setup.</p>
             <details className="mt-1 text-muted-foreground">

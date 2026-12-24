@@ -4,6 +4,8 @@
  * the source of truth (covered by tests/routes.test.ts).
  */
 
+import type { MusicEngineSummary } from "@/lib/engine/hosted-catalog";
+
 export interface JobView {
   id: string;
   type: "generate" | "stems" | "midi" | "align";
@@ -14,6 +16,8 @@ export interface JobView {
   progress: number | null;
   stage: string | null;
   error: string | null;
+  /** A forge with a hosted engine that has not finished. */
+  canStop?: boolean;
   /** Set at enqueue for stems/midi jobs; set on success for generate jobs. */
   songId: string | null;
   /** Present for midi jobs while queued/running (from job payload). */
@@ -25,6 +29,7 @@ export interface JobView {
         parentSongId?: string;
         editKind?: "repaint" | "extend";
         demoUnchanged?: boolean;
+        /** Demo edits: nothing changed. Hosted engines: fewer songs than asked for, and why. */
         message?: string;
       }
     | { stemIds: string[]; songId: string }
@@ -47,6 +52,8 @@ export interface HealthView {
     loadedModel: string | null;
     loadedLmModel: string | null;
   };
+  /** Which engine makes new songs. */
+  musicEngine?: MusicEngineSummary;
   lyrics: { available: boolean; model: string };
   connection?: {
     mode: "local" | "grok" | "grok-subscription" | "service";
@@ -133,6 +140,12 @@ export interface SongPatch {
   favorite?: boolean;
 }
 
+/** The hosted engine that makes new songs, or null for the one on this computer. */
+export function hostedEngine(health: HealthView | undefined): { name: string; company: string } | null {
+  const engine = health?.musicEngine;
+  return engine?.name && engine.company ? { name: engine.name, company: engine.company } : null;
+}
+
 /** TanStack Query cancels in-flight polls; treat as benign, not a user error. */
 export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
@@ -200,6 +213,17 @@ export interface ForgeParams {
   seed?: number;
   vocalLanguage?: string;
   idempotencyKey?: string;
+  /** Settings' test generation. Refused when a company would charge for it. */
+  test?: boolean;
+}
+
+export async function stopJob(id: string): Promise<void> {
+  const res = await request(`/api/jobs/${id}/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  await jsonOrThrow<{ stopping: string }>(res);
 }
 
 export async function forge(params: ForgeParams): Promise<{ jobId: string; merged: boolean }> {

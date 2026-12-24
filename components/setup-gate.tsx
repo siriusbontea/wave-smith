@@ -1,18 +1,30 @@
 /**
  * components/setup-gate.tsx — the first-run screen.
  * Shown while setup is running, and when it failed or stopped, with a plain next step.
+ * With a hosted music engine the studio stays open: it does not need the models.
+ * Settings is never covered, so that choice can be made and undone at any time.
  * A finished setup shows the studio. This gate also hides the engine-offline banner.
  */
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { fetchHealth, hostedEngine } from "@/lib/client/api";
 import { formatEta, setupBlocksStudio, setupNextStep, type SetupView } from "@/lib/setup/progress";
 
 async function fetchSetup(signal: AbortSignal): Promise<SetupView> {
   const res = await fetch("/api/setup", { cache: "no-store", signal });
   if (!res.ok) throw new Error("setup");
   return res.json() as Promise<SetupView>;
+}
+
+/** The same key and answer as the Settings page. */
+async function fetchClient(): Promise<{ client?: string }> {
+  const res = await fetch("/api/settings", { cache: "no-store" });
+  if (!res.ok) throw new Error("settings");
+  return res.json() as Promise<{ client?: string }>;
 }
 
 export function useSetupStatus() {
@@ -24,13 +36,28 @@ export function useSetupStatus() {
   });
 }
 
-export function SetupGate({ children }: { children: ReactNode }) {
+/** The setup that new songs are waiting for, or null when nothing waits for it. */
+export function useBlockingSetup(): SetupView | null {
   const { data } = useSetupStatus();
-  if (data && setupBlocksStudio(data)) return <SetupScreen status={data} />;
+  const blocked = data != null && setupBlocksStudio(data);
+  const { data: health } = useQuery({
+    queryKey: ["health"],
+    queryFn: ({ signal }) => fetchHealth(signal),
+    enabled: blocked,
+  });
+  return blocked && !hostedEngine(health) ? data : null;
+}
+
+export function SetupGate({ children }: { children: ReactNode }) {
+  const setup = useBlockingSetup();
+  const inSettings = usePathname().startsWith("/settings");
+  if (setup && !inSettings) return <SetupScreen status={setup} />;
   return children;
 }
 
 function SetupScreen({ status }: { status: SetupView }) {
+  // A paired phone may not change the engine, so it is not told to.
+  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: fetchClient });
   const next = setupNextStep(status);
   const eta = formatEta(status.etaSeconds);
   const percent = status.percent;
@@ -68,6 +95,16 @@ function SetupScreen({ status }: { status: SetupView }) {
           </p>
         </>
       )}
+      {settings?.client === "mac" ? (
+        <p className="text-sm text-muted-foreground" data-testid="setup-hosted">
+          If you already pay for ElevenLabs Music or Google Lyria, Wavesmith can make songs with your account there
+          instead (experimental).{" "}
+          {status.running ? "You can choose it now, and forge after setup has finished. " : null}
+          <Link href="/settings" className="text-foreground underline underline-offset-2">
+            Choose a music engine in Settings
+          </Link>
+        </p>
+      ) : null}
     </main>
   );
 }

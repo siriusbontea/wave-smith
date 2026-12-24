@@ -4,6 +4,7 @@
  */
 
 import type { GrokDoctorProbe } from "./grok-build.ts";
+import type { HostedChoice } from "./music-engine.ts";
 import { assessPort } from "./ports.ts";
 
 export interface CommandProbe {
@@ -23,6 +24,8 @@ export interface DoctorInput {
   };
   diskFreeBytes: number;
   weightsPresent: boolean;
+  /** Set when a hosted music engine is selected in Settings. The local models are then optional. */
+  hosted?: HostedChoice | null;
   port3000: readonly string[];
   port8001: readonly string[];
   /** Meaningful when something is already listening on 8001. */
@@ -57,8 +60,9 @@ export function doctorChecks(input: DoctorInput): DoctorCheck[] {
     tool("ffmpeg", input.commands.ffmpeg, "brew install ffmpeg"),
     tool("Python 3.12", input.commands.python312, "brew install python@3.12"),
     tool("git", input.commands.git, "brew install git"),
-    diskCheck(input.diskFreeBytes, input.weightsPresent),
-    weightsCheck(input.weightsPresent),
+    ...(input.hosted ? [hostedCheck(input.hosted)] : []),
+    diskCheck(input.diskFreeBytes, input.weightsPresent || input.hosted != null),
+    weightsCheck(input.weightsPresent, input.hosted ?? null),
     portCheck("App port 3000", 3000, input.port3000),
     portCheck("Engine port 8001", 8001, input.port8001),
     engineCheck(input),
@@ -121,8 +125,31 @@ function diskCheck(free: number, weightsPresent: boolean): DoctorCheck {
   };
 }
 
-function weightsCheck(present: boolean): DoctorCheck {
+function hostedCheck(hosted: HostedChoice): DoctorCheck {
+  if (hosted.hasKey) {
+    return {
+      name: "Music engine",
+      ok: true,
+      detail: `${hosted.name} is selected in Settings and makes new songs. Its key was not checked.`,
+    };
+  }
+  return {
+    name: "Music engine",
+    ok: false,
+    detail: `${hosted.name} is selected in Settings, but there is no key for it.`,
+    fix: `Add the key in Settings, set ${hosted.keyEnv}, or set Music engine back to "This computer".`,
+  };
+}
+
+function weightsCheck(present: boolean, hosted: HostedChoice | null): DoctorCheck {
   if (present) return { name: "Model weights", ok: true, detail: "The music models are on disk." };
+  if (hosted) {
+    return {
+      name: "Model weights",
+      ok: true,
+      detail: `The music models are not downloaded. ${hosted.name} does not need them. Section edits, Make it longer and Enhance do.`,
+    };
+  }
   return {
     name: "Model weights",
     ok: false,
@@ -201,7 +228,9 @@ function engineCheck(input: DoctorInput): DoctorCheck {
     return {
       name: "Engine health",
       ok: true,
-      detail: "The engine is not running. That is normal until you start Wavesmith.",
+      detail: input.hosted
+        ? `The engine on this computer is not running. ${input.hosted.name} does not need it.`
+        : "The engine is not running. That is normal until you start Wavesmith.",
     };
   }
   if (input.engineHealthy) {

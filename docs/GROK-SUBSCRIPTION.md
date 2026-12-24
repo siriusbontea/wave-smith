@@ -1,6 +1,6 @@
 # Grok subscription (via Grok Build)
 
-Wavesmith can draft lyrics with the Grok subscription you already pay for. It does that by running the Grok Build CLI on your Mac. The song is still forged locally.
+Wavesmith can draft lyrics with the Grok subscription you already pay for. It does that by running the Grok Build CLI on your Mac. It only writes words: the song is made by the music engine selected in Settings, which is this computer by default.
 
 This is a third connection mode. **Local only** stays the default. **Grok hybrid** still uses `XAI_API_KEY` and is unchanged.
 
@@ -8,7 +8,7 @@ This is a third connection mode. **Local only** stays the default. **Grok hybrid
 
 Settings → Connection → **Grok subscription (via Grok Build)**, or set `WAVESMITH_CONNECTION_MODE=grok-subscription` in `.env`. When that variable is set, it overrides the menu.
 
-**Write with Grok** asks the CLI for lyrics, a structure, a tempo, a key, and style tags. Forge still uses ACE-Step on this computer.
+**Write with Grok** asks the CLI for lyrics, a structure, a tempo, a key, and style tags. Forge still uses the music engine selected in Settings.
 
 Each call runs the real `grok` binary (not a shell function) with tools turned off, one turn, no web search, no plan mode, and no subagents. The prompt is a file in a fresh temporary directory that is deleted afterwards (`--prompt-file` on grok 1.0.77). The environment passed to the CLI is `PATH`, `HOME`, and `LANG`. `XAI_API_KEY` is not passed through.
 

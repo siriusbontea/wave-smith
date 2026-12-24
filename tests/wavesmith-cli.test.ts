@@ -159,6 +159,9 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     weightsPresent() {
       return true;
     },
+    hostedEngine() {
+      return null;
+    },
     buildPresent() {
       return true;
     },
@@ -194,6 +197,15 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
   };
   return io;
 }
+
+describe("start without a music engine", () => {
+  it("opens the app, where a hosted engine can be chosen, and says what is missing", async () => {
+    const io = fakeIo({ exists: () => false });
+    expect(await run(["start"], io)).toBe(0);
+    expect(io.spawned).toBe(1);
+    expect(io.err).toContain("choose a hosted music engine in Settings");
+  });
+});
 
 describe("parseArgs", () => {
   it("lists every command", () => {

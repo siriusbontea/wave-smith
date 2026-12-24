@@ -1,6 +1,8 @@
-# Other lyrics services, with your own key
+# Other services, with your own key
 
-Wavesmith is local by default. Everything on this page is optional and off until you turn it on in Settings → Connection → **Another service (your own key)**. It helps with words only. The song is still forged on this computer. Grok has its own two modes; see the [README](../README.md#optional-grok-hybrid-lyrics-and-a-song-plan-only) and [GROK-SUBSCRIPTION.md](GROK-SUBSCRIPTION.md).
+This page is about lyrics services first, then [hosted music engines](#hosted-music-engines-experimental).
+
+Wavesmith is local by default. Everything on this page is optional and off until you turn it on in Settings → Connection → **Another service (your own key)**. It helps with words only. Where the song is made is a separate choice, [Music engine](#hosted-music-engines-experimental), and that is this computer unless you change it. Grok has its own two modes; see the [README](../README.md#optional-grok-hybrid-lyrics-and-a-song-plan-only) and [GROK-SUBSCRIPTION.md](GROK-SUBSCRIPTION.md).
 
 ## Not tested with real accounts
 
@@ -27,7 +29,7 @@ With a custom address on this computer, Wavesmith sends the request nowhere else
 
 Each service applies its own rules and may refuse a request. Google's policy prohibits sexually explicit content, so explicit lyrics are likely to be refused there. Wavesmith adds no filter of its own.
 
-**Unrestricted lyrics** in Settings keeps every one of these services out, custom addresses included. Only the local writer is used.
+**Unrestricted lyrics** in Settings keeps every one of these services out, custom addresses included. Only the local writer is used. It does not change the music engine: with a hosted one selected, your lyrics still go to that company to be sung.
 
 ## When it fails
 
@@ -47,8 +49,9 @@ A key saved in Settings is a file in the data folder, marked so that only your u
 | Google Gemini | `data/gemini-api-key` | `GEMINI_API_KEY` |
 | OpenRouter | `data/openrouter-api-key` | `OPENROUTER_API_KEY` |
 | Custom address | `data/custom-service-api-key` | `LYRICS_API_KEY` |
+| ElevenLabs Music (a music engine) | `data/elevenlabs-api-key` | `ELEVENLABS_API_KEY` |
 
-A key for OpenAI, Google Gemini or OpenRouter is sent only to that service. A key you save for the custom address is sent only to that server: if you move the address to another server, the saved key is deleted.
+A key for OpenAI, Google Gemini or OpenRouter is sent only to that service. The Google Gemini key is also the one Google Lyria uses, if you select that music engine. A key you save for the custom address is sent only to that server: if you move the address to another server, the saved key is deleted.
 
 `LYRICS_API_KEY` is different. It is sent to whatever custom address is set, also after you change the address. Settings says so next to the address box. If a new server should not get that key, unset the variable and restart Wavesmith before you save the new address.
 
@@ -83,3 +86,95 @@ Each page below was opened on 2026-12-24 and showed the name or address next to 
 | The three rules pages | the links in the first table |
 
 The pages where you create a key ask for a sign-in. Google's and OpenRouter's led to a sign-in page, so nothing behind it was seen. Providers rename and retire models, so follow **See the models** in Settings for the current list.
+
+## Hosted music engines (experimental)
+
+Settings → Engine → **Music engine** decides where new songs are made. **This computer** is the default. **ElevenLabs Music** and **Google Lyria** are there for people who already pay for one of them.
+
+### Not run against a live account
+
+Both were written from the published API documents on 2026-12-24. **Neither has been run with a real key.** The tests use stand-in replies and never contact a provider. Expect something to need fixing the first time someone tries one.
+
+### How they are chosen
+
+Only by you, in Settings on the computer. A key in the environment or in the data folder selects nothing. A paired phone can forge with the selected engine, and that costs what it costs on the computer, but it cannot change the engine or a key. Demo mode (`MOCK_ENGINE=1`) always wins. The choice stays open while the local setup is running, failed or stopped, and `wavesmith start` opens the app without a local engine.
+
+You can choose a hosted engine while setup is running, but **Forge** waits until setup has finished, failed or stopped. The installer closes its own page when it ends, and a song you pay for would be lost with it. If the installer was killed, its last progress note stops counting after a restart of the computer, or after two hours.
+
+The engine is looked up once, when a job starts. If you switch to a hosted engine while a song is waiting, that song is not sent there: the job fails and says so. Wavesmith never moves a song from one engine to another by itself.
+
+### What is sent
+
+| | ElevenLabs Music | Google Lyria |
+|---|---|---|
+| Address | `https://api.elevenlabs.io/v1/music` | `https://generativelanguage.googleapis.com/v1beta/interactions` |
+| Model | `music_v2_5` | `lyria-4` |
+| Key | `ELEVENLABS_API_KEY` or the one saved in Settings | the Google Gemini key: `GEMINI_API_KEY` or the one saved in Settings |
+| Account | paid accounts only | paid tier only |
+| Your lyrics | one section per tag. Lines over 200 characters are broken between words, and sections over 30 lines continue in the next one | in the prompt, under `Lyrics:` |
+| Length | sent as a number. With your own lyrics it is shared between the sections, 3 seconds to 2 minutes each, so few sections can make the song shorter than you asked. On Auto, Wavesmith allows 4 seconds a line | asked for in words. Google says about 45 seconds to 5 minutes |
+| Tempo, key, time signature, language | asked for in words | asked for in words |
+| Seed | not sent | not sent |
+
+The description, style and lyrics go to that company. Your library does not. Each variation is a separate request, one after another, and the company charges your account by its own prices. Create says how many requests **Forge** will send. **Test generation** is refused while a hosted engine is selected.
+
+ElevenLabs accepts a prompt of up to 4,100 characters. The description box holds 2,000, which is Wavesmith's own limit; the style and the settings asked for in words are added to that.
+
+ElevenLabs reads words in curly braces, such as `{scratching}`, as directions and not as lyrics.
+
+For Google, Wavesmith sets `store` to `false`. Otherwise Google keeps the request and the answer, for 55 days on the paid tier by its own description. Google puts an inaudible SynthID watermark in the audio.
+
+### Content rules
+
+The company's own rules apply, and it may refuse a song. ElevenLabs does not allow artist names, song titles or a substantial part of an existing song's lyrics. Google prohibits sexually explicit content. Wavesmith adds no filter of its own.
+
+### What comes back
+
+The song page and the library say which engine made a song. The length shown is measured from the file, not taken from the request. The file is saved as it arrived, normally an MP3, so there is no WAV to download. If you gave no lyrics, Google's are saved with the song when they have section tags. ElevenLabs sends only the audio, so the words it sings are not known to Wavesmith.
+
+Splitting into parts, notes files and lyric timing work on these songs like on any other. **Regenerate a section**, **Make it longer** and **Enhance** need the engine on this computer. While a hosted engine is selected they are refused, with a note to switch back.
+
+### When it fails
+
+The job says what happened: no key, a rejected key, payment, a limit, a refusal, no connection, too slow. Wavesmith does not retry and does not try another engine. The company's own error text is not shown, because it can repeat part of a key.
+
+Finished songs are kept. Each one is saved as soon as it has arrived and been checked. If the third of three fails, the first two are in your library, no other request is sent, and the job says "2 of 3 songs were made and saved" and why the third failed. A song that arrived but could not be saved, and one that was not asked for, are counted separately. In the queue that shows as a warning. If no song was made, the job reads as failed. Songs made on this computer are still saved all together or not at all.
+
+Each request gets five minutes. If Wavesmith stops waiting, it closes the connection. Neither company says whether that avoids the charge.
+
+An answer is saved only if it starts like an MP3 or WAV and `ffprobe` can read it, whatever type the company gives it. Redirects are not followed. Answers over 40 MB (ElevenLabs) or 24 MB (Google) are dropped. Those two caps are Wavesmith's own limits, not the companies'. They leave room for the longest song at 192 kbps, the default both companies state: about 15 MB for ten minutes, and about 10 MB for five minutes in Google's base64 text.
+
+### Stopping, and restarts
+
+**Stop** in the queue on Create ends a forge that is waiting or running, also from a paired phone. No other song is asked for, the connection is closed, and finished songs are kept. The company may still charge for the song it was making. Only forges with a hosted engine have this button.
+
+Choosing another music engine while a forge is running lets the current song finish and be saved, and asks for no more. A forge that is still waiting is not sent. If you chose **This computer**, it is made there.
+
+If Wavesmith quits, crashes or restarts, it sends nothing by itself afterwards:
+
+- A forge that was waiting ends with a note that nothing was sent.
+- A forge that was running ends with a note that the company may charge for it. Songs that were already saved are kept. One that was still being made or checked is lost.
+
+### Where the music engine facts come from
+
+Each page was opened on 2026-12-24.
+
+| Fact | Page opened |
+|------|-------------|
+| ElevenLabs address, body, sections, limits, audio as the answer | https://elevenlabs.io/docs/api-reference/music/compose |
+| ElevenLabs prompt limit of 4,100 characters (`prompt`, `maxLength`), default format `mp3_48000_192` for this model (`output_format`) | https://elevenlabs.io/docs/api-reference/music/compose |
+| `xi-api-key` | https://elevenlabs.io/docs/api-reference/authentication |
+| `music_v2_5` as the most advanced model, `music_v1` leaving on January 31, 2027, 3 seconds to 10 minutes, paid accounts | https://elevenlabs.io/docs/overview/capabilities/music |
+| Refusals for artist names and lyrics (`bad_prompt`, `bad_composition_plan`) | https://elevenlabs.io/docs/eleven-api/guides/cookbooks/music |
+| Tempo and key in words, lyrics written when none are given | https://elevenlabs.io/docs/overview/capabilities/music/best-practices |
+| ElevenLabs error codes | https://elevenlabs.io/docs/eleven-api/resources/errors |
+| ElevenLabs music rules | https://elevenlabs.io/music-terms |
+| Lyria address, `lyria-4`, headers, answer, length, lyrics, 192 kbps MP3 by default, refusal codes, watermark | https://aistudio.google.com/docs/music-generation |
+| `Lyrics:` header, tempo and key in words | https://aistudio.google.com/docs/lyria-prompt-guide |
+| `store` and the 55 days | https://aistudio.google.com/docs/interactions-overview |
+| `status` values | https://aistudio.google.com/api-reference/interactions-api/create-interaction |
+| Google error codes | https://aistudio.google.com/docs/api-errors |
+| Paid tier only | https://aistudio.google.com/docs/rate-limits |
+| Google's rules | https://policies.google.com/terms/generative-ai/use-policy |
+
+**Not stated on those pages:** how ElevenLabs treats a time signature given in words, whether closing the connection avoids a charge, and how long a request can take at ElevenLabs. The pages where you create a key ask for a sign-in, so nothing behind it was seen.

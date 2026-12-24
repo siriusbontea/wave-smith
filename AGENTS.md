@@ -24,7 +24,7 @@ Cursor enforces this via `.cursor/rules/authorship.mdc` (always on).
 
 ## What Wavesmith is
 
-Local-first AI music studio (Suno-style): describe a song → forge full tracks with vocals → library → stems. **100% on the user's machine** — no accounts, cloud APIs, or telemetry. **GPL-3.0-or-later.**
+Local-first AI music studio (Suno-style): describe a song → forge full tracks with vocals → library → stems. **On the user's machine by default** — no accounts, cloud APIs, or telemetry unless the user turns on an optional service with their own account. **GPL-3.0-or-later.**
 
 **Verified platform:** macOS Apple Silicon. Linux/CUDA: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md) (documented only, not tested).
 
@@ -75,7 +75,7 @@ Browser → Wavesmith (Next.js @ :3000) → ACE-Step REST API (@ :8001)
 
 ### Engine & lyrics seams
 
-- `lib/engine/` — `EngineClient` + `AceStepClient` + `MockEngineClient`
+- `lib/engine/` — `EngineClient` + `AceStepClient` + `MockEngineClient`, and the opt-in hosted engines (`hosted.ts`, `elevenlabs.ts`, `lyria.ts`; `choice.ts` decides, `hosted-catalog.ts` is the only list). Rules: a key never selects an engine; `MOCK_ENGINE=1` wins; no retry and no second service; finished takes are kept; a restart never sends a job; the queue resolves the engine once per job; anything that needs the local engine is refused with `needsLocalEngine`; tests stub `fetch`. Sources and limits: [docs/PROVIDERS.md](docs/PROVIDERS.md)
 - `lib/lyrics/` — `LyricsClient` + `OllamaLyricsClient` + `MockLyricsClient`
 - `lib/grok/` — opt-in Grok hybrid and Grok subscription, and `mode.ts`, which decides who writes the words
 - `lib/providers/` — opt-in lyric services with the person's own key (`catalog.ts` is the only list of them). Rules: a saved key goes only to the service it was saved for (`LYRICS_API_KEY` from the environment goes to whatever custom address is set, and Settings must say so); a failure falls back to the local writer, never to another paid service; redirects are not followed; a request nobody waits for is not sent, or is stopped; a pattern applied to a reply must be fast on the worst text (`parseGrokPlan`); a custom address passes `address.ts` when it is saved and again when it is used; a phone can use the service, not set it or see its setup. Sources and limits: [docs/PROVIDERS.md](docs/PROVIDERS.md)

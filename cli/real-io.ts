@@ -10,6 +10,7 @@ import { readProcessIdentity } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { lockDir, releaseLock, takeStartLock } from "./lock.ts";
 import { classifyDelete, commitDelete, deleteClassifyEnv } from "./uninstall-guard.ts";
+import { readHostedChoice } from "./music-engine.ts";
 import { addressesOnPort, parseLsof, parseProcNet } from "./ports.ts";
 import { homeDir, repoRoot, stateDirectory } from "./paths.ts";
 import { supervise } from "./supervise.ts";
@@ -126,6 +127,10 @@ export function realIo(): CliIo {
     weightsPresent() {
       const engineDir = path.resolve(root, process.env.ENGINE_DIR || "engine/ACE-Step-1.5");
       return WEIGHT_FILES.every((file) => fs.existsSync(path.join(engineDir, "checkpoints", file)));
+    },
+    hostedEngine() {
+      const envPath = path.join(root, ".env");
+      return readHostedChoice(root, process.env, fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : null);
     },
     buildPresent() {
       return fs.existsSync(path.join(root, ".next", "BUILD_ID"));

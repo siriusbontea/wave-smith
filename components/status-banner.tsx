@@ -2,11 +2,15 @@
  * components/status-banner.tsx — the first-run honesty banner (spec §9.1).
  * Three states from /api/health: offline → how to start; starting → the
  * one-time model download/warm-up message with elapsed time; ready → hidden.
+ * With a hosted music engine there is nothing to start: only a missing key shows.
+ * An unfinished setup is said here on Settings, the one page it does not cover.
  */
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useBlockingSetup } from "@/components/setup-gate";
 import { fetchHealth } from "@/lib/client/api";
 
 export function StatusBanner() {
@@ -17,6 +21,7 @@ export function StatusBanner() {
     retry: 2,
   });
   const state = data?.engine.state;
+  const setup = useBlockingSetup();
 
   // Elapsed-time display for the indeterminate "starting" state. All clock
   // reads and state updates happen asynchronously inside the effect (render
@@ -49,7 +54,28 @@ export function StatusBanner() {
     );
   }
 
+  if (setup) {
+    return (
+      <div role="status" className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm">
+        <span className="font-medium">{setup.running ? "Setup is still running." : "Setup did not finish."}</span> Songs
+        cannot be made on this computer until it does.{" "}
+        <Link href="/" className="underline underline-offset-2">
+          Show setup
+        </Link>
+      </div>
+    );
+  }
+
   if (isLoading || !data || state === "ready") return null;
+
+  if (data.musicEngine && data.musicEngine.id !== "local") {
+    if (!data.musicEngine.problem) return null;
+    return (
+      <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
+        <span className="font-medium">New songs cannot be made yet.</span> {data.musicEngine.problem}
+      </div>
+    );
+  }
 
   if (state === "offline") {
     return (
@@ -60,7 +86,8 @@ export function StatusBanner() {
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">
             Whoever set up this computer can start it with{" "}
-            <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code>.
+            <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code>. If it was never installed, run
+            the installer again, or choose a hosted music engine in Settings.
           </p>
         </details>
       </div>

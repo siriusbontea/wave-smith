@@ -1,5 +1,6 @@
 /**
- * lib/providers/keys.ts — where the lyric services' keys live.
+ * lib/providers/keys.ts — where the lyric services' and the hosted music
+ * engines' keys live.
  *
  * Same rule as the xAI key (lib/grok/secrets.ts): the environment first, then
  * one 0600 file per service under DATA_DIR. A key is never written to SQLite,
@@ -8,25 +9,34 @@
 import fs from "node:fs";
 import path from "node:path";
 import { env } from "@/lib/env";
+import { HOSTED_ENGINES } from "@/lib/engine/hosted-catalog";
 import { LYRIC_SERVICES, type ServiceId } from "./catalog";
+
+/** Google Lyria has no entry of its own: it uses the Gemini key. */
+export type KeyId = ServiceId | "elevenlabs";
+
+const KEY_PLACES: Record<KeyId, { keyEnv: string; keyFile: string }> = {
+  ...LYRIC_SERVICES,
+  elevenlabs: { keyEnv: HOSTED_ENGINES.elevenlabs.keyEnv, keyFile: "elevenlabs-api-key" },
+};
 
 export type ServiceKeySource = "env" | "file" | "none";
 
 /** Printable ASCII, no spaces: what an Authorization header can carry. */
 export const KEY_PATTERN = /^[\x21-\x7e]+$/;
 
-export function serviceKeyPath(id: ServiceId): string {
-  return path.join(env.dataDir, LYRIC_SERVICES[id].keyFile);
+export function serviceKeyPath(id: KeyId): string {
+  return path.join(env.dataDir, KEY_PLACES[id].keyFile);
 }
 
-export function readServiceKey(id: ServiceId): { key: string | null; source: ServiceKeySource } {
-  const fromEnv = process.env[LYRIC_SERVICES[id].keyEnv]?.trim();
+export function readServiceKey(id: KeyId): { key: string | null; source: ServiceKeySource } {
+  const fromEnv = process.env[KEY_PLACES[id].keyEnv]?.trim();
   if (fromEnv) return { key: fromEnv, source: "env" };
   const saved = readKeyFile(id);
   return saved ? { key: saved, source: "file" } : { key: null, source: "none" };
 }
 
-function readKeyFile(id: ServiceId): string | null {
+function readKeyFile(id: KeyId): string | null {
   try {
     return fs.readFileSync(serviceKeyPath(id), "utf8").trim() || null;
   } catch {
@@ -35,7 +45,7 @@ function readKeyFile(id: ServiceId): string | null {
   }
 }
 
-export function saveServiceKey(id: ServiceId, key: string): void {
+export function saveServiceKey(id: KeyId, key: string): void {
   const file = serviceKeyPath(id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // A new 0600 file renamed into place: the key is never readable by others,
@@ -50,7 +60,7 @@ export function saveServiceKey(id: ServiceId, key: string): void {
   }
 }
 
-export function clearServiceKey(id: ServiceId): void {
+export function clearServiceKey(id: KeyId): void {
   fs.rmSync(serviceKeyPath(id), { force: true });
 }
 
@@ -68,7 +78,7 @@ export interface ServiceKeyDetails {
 }
 
 /** Safe to show on the computer. */
-export function describeServiceKey(id: ServiceId): ServiceKeyDetails {
+export function describeServiceKey(id: KeyId): ServiceKeyDetails {
   const { key, source } = readServiceKey(id);
   const saved = readKeyFile(id);
   return { source, lastFour: lastFour(key), saved: saved ? { lastFour: lastFour(saved) } : null };

@@ -1,5 +1,6 @@
 /**
- * lib/engine/index.ts — EngineClient factory: real vs mock by MOCK_ENGINE.
+ * lib/engine/index.ts — the engine on this computer: real, or mock by MOCK_ENGINE.
+ * Whether a hosted engine is used instead is decided in lib/engine/choice.ts.
  *
  * The instance is cached on globalThis (same HMR-safety trick as lib/db) so the
  * mock's in-memory task state survives dev-mode module reloads — without this,

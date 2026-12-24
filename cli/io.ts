@@ -5,6 +5,7 @@
 
 import type { Flags } from "./args.ts";
 import type { ProcessIdentity } from "./identity.ts";
+import type { HostedChoice } from "./music-engine.ts";
 
 export interface CommandProbe {
   ok: boolean;
@@ -36,6 +37,8 @@ export interface CliIo {
   command(name: string): CommandProbe;
   engineHealthy(): Promise<boolean>;
   weightsPresent(): boolean;
+  /** The hosted music engine selected in Settings, or null for this computer. */
+  hostedEngine(): HostedChoice | null;
   buildPresent(): boolean;
   exec(command: string, args: string[]): { code: number };
   spawnSupervisor(extra: Record<string, string>): number | null;

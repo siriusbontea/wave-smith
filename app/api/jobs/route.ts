@@ -6,7 +6,7 @@
 import { NextResponse } from "next/server";
 import { desc } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { getQueue } from "@/lib/queue";
+import { getQueue, hostedEngineOfJob } from "@/lib/queue";
 
 export const dynamic = "force-dynamic";
 
@@ -56,6 +56,7 @@ export async function GET() {
       progress: row.progress,
       stage: queue.stages.get(row.id) ?? null,
       error: row.error,
+      canStop: (row.status === "queued" || row.status === "running") && hostedEngineOfJob(row) !== null,
       songId: row.songId,
       midiSource,
       result,

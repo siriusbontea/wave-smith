@@ -7,9 +7,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { useBlockingSetup } from "@/components/setup-gate";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { fetchHealth, withWavesmithHeaders } from "@/lib/client/api";
+import { fetchHealth, hostedEngine, withWavesmithHeaders } from "@/lib/client/api";
 
 interface SettingsView {
   settings: Record<string, string>;
@@ -84,7 +85,9 @@ export function OnboardingTour() {
     },
   });
 
-  const open = !dismissed && data?.settings.onboarding_complete !== "1" && data != null;
+  // The tour walks through pages that an unfinished setup still covers.
+  const setup = useBlockingSetup();
+  const open = !setup && !dismissed && data?.settings.onboarding_complete !== "1" && data != null;
 
   useEffect(() => {
     if (!open) return;
@@ -117,7 +120,13 @@ export function OnboardingTour() {
   if (!open) return null;
 
   const current = STEPS[step]!;
-  const body = "demoBody" in current && health?.mockEngine ? current.demoBody : current.body;
+  const hosted = hostedEngine(health);
+  const body =
+    "demoBody" in current && health?.mockEngine
+      ? current.demoBody
+      : current.title === "Forge" && hosted
+        ? `Hit Forge to queue the song. ${hosted.name} makes it.`
+        : current.body;
 
   function go(nextStep: number) {
     const target = STEPS[nextStep];

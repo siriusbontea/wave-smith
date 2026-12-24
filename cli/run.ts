@@ -170,9 +170,12 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
     const mock = io.env.MOCK_ENGINE === "1";
     const engineReady = io.exists(`${io.root}/engine/ACE-Step-1.5/.venv`);
     const setupIsRunning = setupRunning(io.readText(`${dataDir(io)}/setup-progress.json`));
-    if (!mock && !engineReady && !setupIsRunning) {
-      io.stderr("The music engine is not installed yet.\nFix: run the installer again.\n");
-      return 1;
+    // Not a reason to refuse: a hosted engine can only be chosen inside the app.
+    if (!mock && !engineReady && !setupIsRunning && !io.hostedEngine()) {
+      io.stderr(
+        "The music engine is not installed yet, so songs can't be made on this computer.\n" +
+          "Fix: run the installer again. Or choose a hosted music engine in Settings.\n",
+      );
     }
     if (!io.buildPresent() && io.env.WAVESMITH_SKIP_BUILD !== "1") {
       io.stdout("Building Wavesmith. This takes a minute.\n");
@@ -314,6 +317,7 @@ async function doctor(io: CliIo, flags: Flags): Promise<number> {
     commands,
     diskFreeBytes: io.diskFreeBytes(),
     weightsPresent: io.weightsPresent(),
+    hosted: io.hostedEngine(),
     port3000: io.listenAddresses(3000),
     port8001: io.listenAddresses(8001),
     engineHealthy: await io.engineHealthy(),

@@ -3,7 +3,8 @@
  *
  * The client sends lyrics and a time range (or seconds to add). The source
  * audio path is resolved here from the library row, never accepted from the
- * browser. Audio stays on the local ACE-Step engine.
+ * browser. Only the local ACE-Step engine can do this, so it is refused while a
+ * hosted engine is selected.
  */
 import fs from "node:fs";
 import { NextResponse } from "next/server";
@@ -13,6 +14,8 @@ import { getSong, songAudioAbsPath } from "@/lib/songs/queries";
 import { clampRepaintWindow, extendWindow } from "@/lib/songs/sections";
 import { env } from "@/lib/env";
 import { BASE_MODEL_MISSING, baseModelOnDisk } from "@/lib/engine/base-model";
+import { hostedEngineInUse } from "@/lib/engine/choice";
+import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +49,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       { error: "Invalid request", issues: parsed.error.issues },
       { status: 400 },
     );
+  }
+
+  const hosted = hostedEngineInUse();
+  if (hosted) {
+    const feature = parsed.data.action === "extend" ? "Making a song longer" : "Changing a section";
+    return NextResponse.json({ error: needsLocalEngine(feature, hosted) }, { status: 409 });
   }
 
   if (song.durationS == null || song.durationS <= 0) {

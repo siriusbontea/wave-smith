@@ -134,8 +134,8 @@ export function PhoneAccess() {
       <section className="rounded-xl border bg-card p-4" data-testid="phone-access">
         <h2 className="font-medium">Use from a phone</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          This phone is paired. Songs are still made on the computer. To turn this off or remove a
-          phone, use Settings on that computer.
+          This phone is paired. Songs are saved on the computer. To turn this off or remove a phone,
+          use Settings on that computer.
         </p>
       </section>
     );
@@ -151,8 +151,8 @@ export function PhoneAccess() {
           <p className="mt-1 text-sm" role="status" data-testid="phone-status">
             {on
               ? data.mode === "lan"
-                ? "On, for this Wi-Fi, until you quit Wavesmith. The music still happens on this computer."
-                : "On through Tailscale. A phone signed in to the same Tailscale account can pair. The music still happens on this computer."
+                ? "On, for this Wi-Fi, until you quit Wavesmith. Wavesmith still runs on this computer."
+                : "On through Tailscale. A phone signed in to the same Tailscale account can pair. Wavesmith still runs on this computer."
               : data.enabled
                 ? "Phone access is on, but the door is closed."
                 : "Off. Only this computer can open Wavesmith."}

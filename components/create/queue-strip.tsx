@@ -4,15 +4,19 @@
  * Polls GET /api/jobs at 1 s while any job is active, 5 s otherwise (spec §3:
  * polling, not SSE). Shows queued position, running progress + stage, and
  * terminal results. Fires a toast exactly once per completion by tracking
- * which terminal job ids have already been announced.
+ * which terminal job ids have already been announced. A forge with a hosted
+ * engine can be stopped here, and one that saved fewer songs than were asked
+ * for reads as a warning: neither done nor failed.
  */
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { fetchJobs, type JobView } from "@/lib/client/api";
+import { Button } from "@/components/ui/button";
+import { fetchJobs, stopJob, type JobView } from "@/lib/client/api";
+import { reportActionError } from "@/lib/client/report-error";
 
 const HIDDEN_JOBS_KEY = "wavesmith.hiddenJobs";
 const HIDDEN_EVENT = "wavesmith-hidden-jobs";
@@ -44,6 +48,13 @@ function rememberHidden(ids: string[]): void {
 }
 
 const ACTIVE = new Set(["queued", "running"]);
+
+/** Why a hosted forge saved only some of its songs. */
+function shortfall(job: JobView): string | null {
+  const { result } = job;
+  if (job.status !== "succeeded" || !result || !("songIds" in result) || result.demoUnchanged) return null;
+  return result.message ?? null;
+}
 
 export function QueueStrip() {
   const { data: jobs } = useQuery({
@@ -87,7 +98,11 @@ export function QueueStrip() {
           const openHref = job.result.songIds[0]
             ? `/library/${job.result.songIds[0]}`
             : "/library";
-          toast.success(job.editKind ? `Saved a new ${noun}` : `Forged ${count} ${noun}`, {
+          const missing = shortfall(job);
+          const title = job.editKind ? `Saved a new ${noun}` : `Forged ${count} ${noun}`;
+          const show = missing ? toast.warning : toast.success;
+          show(missing ? "Only some songs were made" : title, {
+            description: missing ?? undefined,
             action: {
               label: "Open",
               onClick: () => {
@@ -148,6 +163,7 @@ export function QueueStrip() {
 
 function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number }) {
   const pct = Math.round((job.progress ?? 0) * 100);
+  const missing = shortfall(job);
   return (
     <div
       data-testid={`job-${job.status}`}
@@ -157,7 +173,10 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
         {job.label ?? "Job"}
       </p>
       {job.status === "queued" && (
-        <span className="text-muted-foreground">Queued (position {queuePosition})…</span>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Queued (position {queuePosition})…</span>
+          {job.canStop ? <StopButton id={job.id} /> : null}
+        </div>
       )}
       {job.status === "running" && (
         <div className="flex flex-col gap-1.5">
@@ -169,12 +188,16 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
             aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
             <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
           </div>
+          {job.canStop ? (
+            <div className="flex justify-end">
+              <StopButton id={job.id} />
+            </div>
+          ) : null}
         </div>
       )}
       {job.status === "succeeded" && job.type === "generate" && job.result && "songIds" in job.result && (
-        <span>
-          Done — {job.result.songIds.length}{" "}
-          {job.result.songIds.length === 1 ? "take" : "takes"}.{" "}
+        <span className={missing ? "text-amber-700 dark:text-amber-400" : undefined} data-testid={missing ? "job-partial" : undefined}>
+          {missing ?? `Done — ${job.result.songIds.length} ${job.result.songIds.length === 1 ? "take" : "takes"}.`}{" "}
           <Link href="/library" className="underline underline-offset-2">
             Open in Library
           </Link>
@@ -193,5 +216,26 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
         <span className="text-destructive">{job.error ?? "Forge failed"}</span>
       )}
     </div>
+  );
+}
+
+/** Songs that are finished stay. The job's own message says what may still be charged. */
+function StopButton({ id }: { id: string }) {
+  const queryClient = useQueryClient();
+  const stop = useMutation({
+    mutationFn: () => stopJob(id),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+    onError: (err) => reportActionError("Couldn't stop it", err),
+  });
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      data-testid="job-stop"
+      disabled={stop.isPending || stop.isSuccess}
+      onClick={() => stop.mutate()}
+    >
+      {stop.isPending || stop.isSuccess ? "Stopping…" : "Stop"}
+    </Button>
   );
 }

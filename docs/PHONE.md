@@ -1,6 +1,6 @@
 # Use Wavesmith from a phone
 
-The computer makes the music. The phone just opens the page. This is off until you turn it on.
+Wavesmith runs on the computer. The phone just opens the page. This is off until you turn it on.
 
 The safe way is Tailscale. The phone and the computer join a private network that encrypts the traffic. Home Wi-Fi is a separate choice, and it is not the default.
 
@@ -31,12 +31,12 @@ Each phone shows its name, when it paired, when it was last seen, and its addres
 ## What a phone cannot do
 
 - Reach the music engine, Ollama, or anything except through Wavesmith.
-- See or change the xAI key, or the key, address or model of another lyrics service. It is told the name of the chosen service, not the last four characters of its key.
-- Turn on Grok or another lyrics service, change the lyrics setting, change the light or dark setting stored on the computer, run test generation, or import a library file. Do those on the computer.
+- See or change the xAI key, or the key, address or model of another lyrics service. It is told the name of the chosen service, not the last four characters of its key. The same goes for a hosted music engine.
+- Turn on Grok or another lyrics service, change the music engine, change the lyrics setting, change the light or dark setting stored on the computer, run test generation, or import a library file. Do those on the computer.
 
 A phone can choose its own look, colors, and light or dark in Settings. They stay on that phone.
 
-The phone can still create songs, play them, edit them, and download them. If Grok or another lyrics service is on, **Write with …** on the phone uses it, with the key on the computer, and that company may charge for it.
+The phone can still create songs, play them, edit them, and download them. If Grok or another lyrics service is on, **Write with …** on the phone uses it, with the key on the computer, and that company may charge for it. The same is true of **Forge** if a hosted music engine is selected on the computer: the company charges the owner's account for each variation. The phone can also press **Stop** on such a forge.
 
 ## Home Wi-Fi (advanced)
 

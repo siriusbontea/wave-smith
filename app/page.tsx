@@ -16,7 +16,7 @@ export default function CreatePage() {
         <p className="mt-1 text-sm text-muted-foreground">
           {env.MOCK_ENGINE
             ? "Demo mode plays a short sample clip. It does not generate a new song."
-            : "Forge a full track on this computer, then open it in the library to edit a section or extend it."}
+            : "Forge a full track, then open it in the library."}
         </p>
       </div>
       <div className="flex flex-col gap-6">

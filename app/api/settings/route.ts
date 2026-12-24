@@ -1,6 +1,7 @@
 /**
  * GET  /api/settings — read app settings + storage stats.
- * PATCH /api/settings — update user preferences and the lyric connection.
+ * PATCH /api/settings — update user preferences, the lyric connection and the
+ * music engine.
  *
  * A saved key never comes back: the reply says where it is and its last four
  * characters. A paired phone is not told that much, nor the custom address.
@@ -32,7 +33,8 @@ import {
   summarizeService,
 } from "@/lib/providers/service";
 import { listSettings, setSetting } from "@/lib/settings/queries";
-import { getEngineClient } from "@/lib/engine";
+import { describeMusicEngine, resolveEngine, setMusicEngine, summarizeMusicEngine } from "@/lib/engine/choice";
+import { MUSIC_ENGINES } from "@/lib/engine/hosted-catalog";
 import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
 import { getLyricsClient } from "@/lib/lyrics";
 import { authorizeWrite, classifyRequest, rejectedResponse, requestHost } from "@/lib/phone/access";
@@ -55,8 +57,8 @@ export async function GET(req: Request) {
   const denied = rejectedResponse(kind);
   if (denied) return denied;
   const viaPhone = kind === "phone";
-  const engine = await getEngineClient()
-    .health()
+  const engine = await resolveEngine()
+    .engine.health()
     .catch(() => ({
       state: "offline" as const,
       modelsInitialized: false,
@@ -105,6 +107,7 @@ export async function GET(req: Request) {
       dbBytes: fs.existsSync(env.dbPath) ? fs.statSync(env.dbPath).size : 0,
     },
     engine,
+    musicEngine: viaPhone ? summarizeMusicEngine() : describeMusicEngine(),
     lyrics: { available: lyricsAvailable, model: env.LYRICS_MODEL },
     mockEngine: env.MOCK_ENGINE,
     extend: {
@@ -115,6 +118,14 @@ export async function GET(req: Request) {
     measuredGenerationS: null as number | null,
   });
 }
+
+/** Stored only in the gitignored data dir. */
+const NewKey = z
+  .string()
+  .trim()
+  .min(1, "Paste the key first.")
+  .max(500, "That is too long to be a key.")
+  .regex(KEY_PATTERN, "That does not look like a key. A key has no spaces or line breaks.");
 
 const PatchSchema = z
   .object({
@@ -127,6 +138,11 @@ const PatchSchema = z
     clearXaiApiKey: z.boolean().optional(),
     /** Which service "Another service (your own key)" uses. */
     lyricService: z.enum(SERVICE_IDS).optional(),
+    /** Which engine makes new songs. Saving a key does not change it. */
+    musicEngine: z.enum(MUSIC_ENGINES).optional(),
+    /** Google Lyria has no key of its own: it uses the one for the gemini service. */
+    elevenLabsApiKey: NewKey.optional(),
+    clearElevenLabsApiKey: z.boolean().optional(),
     /** One service's own settings. Choosing it is separate. */
     serviceSetup: z
       .object({
@@ -140,14 +156,7 @@ const PatchSchema = z
           .optional(),
         /** Custom only. Empty removes it. */
         address: z.string().trim().max(500, "That address is too long.").optional(),
-        /** Stored only in the gitignored data dir. */
-        apiKey: z
-          .string()
-          .trim()
-          .min(1, "Paste the key first.")
-          .max(500, "That is too long to be a key.")
-          .regex(KEY_PATTERN, "That does not look like a key. A key has no spaces or line breaks.")
-          .optional(),
+        apiKey: NewKey.optional(),
         clearApiKey: z.boolean().optional(),
       })
       .strict()
@@ -197,6 +206,9 @@ export async function PATCH(req: Request) {
   if (parsed.data.clearXaiApiKey) clearGrokApiKeyFile();
   if (parsed.data.xaiApiKey !== undefined) saveGrokApiKey(parsed.data.xaiApiKey);
   if (parsed.data.lyricService !== undefined) setService(parsed.data.lyricService);
+  if (parsed.data.musicEngine !== undefined) setMusicEngine(parsed.data.musicEngine);
+  if (parsed.data.clearElevenLabsApiKey) clearServiceKey("elevenlabs");
+  if (parsed.data.elevenLabsApiKey !== undefined) saveServiceKey("elevenlabs", parsed.data.elevenLabsApiKey);
   let keyRemoved = false;
   if (setup) {
     if (setup.model !== undefined) setServiceModel(setup.service, setup.model);

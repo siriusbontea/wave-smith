@@ -77,7 +77,9 @@ export function StudioNav() {
               <span className="hidden sm:inline">Demo mode: sample audio, not generated</span>
             </p>
           ) : (
-            <p className="hidden text-xs text-muted-foreground sm:block">On this computer</p>
+            <p className="hidden text-xs text-muted-foreground sm:block">
+              {health.musicEngine?.name ? `Songs by ${health.musicEngine.name}` : "On this computer"}
+            </p>
           )}
         </div>
       </div>

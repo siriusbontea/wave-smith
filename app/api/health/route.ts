@@ -14,6 +14,7 @@ import { INSTANCE_PROBE_HEADER } from "@/lib/phone/headers";
 import { instanceMark } from "@/lib/phone/secret";
 import { sql } from "drizzle-orm";
 import { getEngineClient } from "@/lib/engine";
+import { LOCAL_ENGINE_SUMMARY, needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { readGrokApiKey } from "@/lib/grok/secrets";
 import type { ConnectionMode } from "@/lib/grok/mode";
 import { getLyricsClient } from "@/lib/lyrics";
@@ -38,7 +39,19 @@ export async function GET(req?: Request) {
     dbOk = false;
   }
 
-  const engine = await getEngineClient()
+  let client = getEngineClient();
+  let musicEngine = LOCAL_ENGINE_SUMMARY;
+  if (dbOk) {
+    try {
+      const choice = await import("@/lib/engine/choice");
+      client = choice.resolveEngine().engine;
+      musicEngine = choice.summarizeMusicEngine();
+    } catch {
+      // A broken settings table must not take down the readiness probe.
+    }
+  }
+
+  const engine = await client
     .health()
     .catch(() => ({
       state: "offline" as const,
@@ -86,6 +99,7 @@ export async function GET(req?: Request) {
     db: dbOk ? "ok" : "error",
     mockEngine: env.MOCK_ENGINE,
     engine,
+    musicEngine,
     lyrics: { available: lyricsCache.available, model: env.LYRICS_MODEL },
     connection: {
       mode,
@@ -96,12 +110,14 @@ export async function GET(req?: Request) {
     },
     extend: {
       model: BASE_DIT_MODEL,
-      ready: env.MOCK_ENGINE || baseModelOnDisk(),
-      hint: env.MOCK_ENGINE
-        ? "Demo mode plays one short sample. Edits do not change that audio."
-        : baseModelOnDisk()
-          ? "Base weights are on disk. Extend loads them in place of turbo, then restores turbo."
-          : BASE_MODEL_SETUP,
+      ready: musicEngine.id === "local" && (env.MOCK_ENGINE || baseModelOnDisk()),
+      hint: musicEngine.id !== "local"
+        ? needsLocalEngine("Making a song longer", musicEngine.id)
+        : env.MOCK_ENGINE
+          ? "Demo mode plays one short sample. Edits do not change that audio."
+          : baseModelOnDisk()
+            ? "Base weights are on disk. Extend loads them in place of turbo, then restores turbo."
+            : BASE_MODEL_SETUP,
     },
     phone: { enabled: phoneOn, listening: phoneOn && phoneGatewayListening() },
     timestamp: Date.now(),
