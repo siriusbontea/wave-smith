@@ -1,6 +1,9 @@
 /**
  * GET  /api/settings — read app settings + storage stats.
- * PATCH /api/settings — update user preferences (theme, onboarding flag).
+ * PATCH /api/settings — update user preferences and the lyric connection.
+ *
+ * A saved key never comes back: the reply says where it is and its last four
+ * characters. A paired phone is not told that much, nor the custom address.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -8,6 +11,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { env } from "@/lib/env";
 import {
+  CONNECTION_MODES,
   getConnectionMode,
   getLyricsPolicy,
   setConnectionMode,
@@ -16,11 +20,22 @@ import {
 import { clearGrokApiKeyFile, readGrokApiKey, saveGrokApiKey } from "@/lib/grok/secrets";
 import { resolveGrokBinary } from "@/cli/grok-build.ts";
 import { summarizeGrokUsage } from "@/lib/grok/usage";
+import { checkServiceAddress } from "@/lib/providers/address";
+import { SERVICE_IDS } from "@/lib/providers/catalog";
+import { clearServiceKey, KEY_PATTERN, saveServiceKey } from "@/lib/providers/keys";
+import {
+  describeService,
+  SERVICE_SETTING_PREFIX,
+  setCustomAddress,
+  setService,
+  setServiceModel,
+  summarizeService,
+} from "@/lib/providers/service";
 import { listSettings, setSetting } from "@/lib/settings/queries";
 import { getEngineClient } from "@/lib/engine";
 import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
 import { getLyricsClient } from "@/lib/lyrics";
-import { authorizeWrite, classifyRequest, rejectedResponse } from "@/lib/phone/access";
+import { authorizeWrite, classifyRequest, rejectedResponse, requestHost } from "@/lib/phone/access";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +65,9 @@ export async function GET(req: Request) {
       loadedLmModel: null,
     }));
   const lyricsAvailable = await getLyricsClient().available().catch(() => false);
-  const settings = listSettings();
+  const settings = Object.fromEntries(
+    Object.entries(listSettings()).filter(([key]) => !viaPhone || !key.startsWith(SERVICE_SETTING_PREFIX)),
+  );
   const grokKey = readGrokApiKey();
   const mode = getConnectionMode();
   const binary = resolveGrokBinary({
@@ -74,6 +91,7 @@ export async function GET(req: Request) {
         path: viaPhone ? null : binary.path || null,
         usage,
       },
+      service: viaPhone ? summarizeService() : describeService(),
     },
     paths: viaPhone
       ? null
@@ -102,11 +120,38 @@ const PatchSchema = z
   .object({
     theme: z.enum(["dark", "light", "system"]).optional(),
     onboardingComplete: z.boolean().optional(),
-    connectionMode: z.enum(["local", "grok", "grok-subscription"]).optional(),
+    connectionMode: z.enum(CONNECTION_MODES).optional(),
     lyricsPolicy: z.enum(["standard", "unrestricted"]).optional(),
     /** Stored only in the gitignored data dir. Empty string clears the file. */
     xaiApiKey: z.string().max(500).optional(),
     clearXaiApiKey: z.boolean().optional(),
+    /** Which service "Another service (your own key)" uses. */
+    lyricService: z.enum(SERVICE_IDS).optional(),
+    /** One service's own settings. Choosing it is separate. */
+    serviceSetup: z
+      .object({
+        service: z.enum(SERVICE_IDS),
+        /** Empty goes back to the suggested model. */
+        model: z
+          .string()
+          .trim()
+          .max(200, "That model name is too long.")
+          .regex(/^\P{Cc}*$/u, "A model name is one line of text.")
+          .optional(),
+        /** Custom only. Empty removes it. */
+        address: z.string().trim().max(500, "That address is too long.").optional(),
+        /** Stored only in the gitignored data dir. */
+        apiKey: z
+          .string()
+          .trim()
+          .min(1, "Paste the key first.")
+          .max(500, "That is too long to be a key.")
+          .regex(KEY_PATTERN, "That does not look like a key. A key has no spaces or line breaks.")
+          .optional(),
+        clearApiKey: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -130,6 +175,19 @@ export async function PATCH(req: Request) {
       { status: 403 },
     );
   }
+  const setup = parsed.data.serviceSetup;
+  let address = setup?.address;
+  if (address !== undefined) {
+    // The presets' addresses are fixed, so their keys cannot be sent elsewhere.
+    if (setup?.service !== "custom") {
+      return NextResponse.json({ error: "Only a custom service has an address to change." }, { status: 400 });
+    }
+    if (address) {
+      const check = checkServiceAddress(address, ownPort(req));
+      if (!check.ok) return NextResponse.json({ error: check.reason }, { status: 400 });
+      address = check.url;
+    }
+  }
   if (parsed.data.theme !== undefined) setSetting("theme", parsed.data.theme);
   if (parsed.data.onboardingComplete !== undefined) {
     setSetting("onboarding_complete", parsed.data.onboardingComplete ? "1" : "0");
@@ -138,5 +196,25 @@ export async function PATCH(req: Request) {
   if (parsed.data.lyricsPolicy !== undefined) setLyricsPolicy(parsed.data.lyricsPolicy);
   if (parsed.data.clearXaiApiKey) clearGrokApiKeyFile();
   if (parsed.data.xaiApiKey !== undefined) saveGrokApiKey(parsed.data.xaiApiKey);
-  return NextResponse.json({ ok: true });
+  if (parsed.data.lyricService !== undefined) setService(parsed.data.lyricService);
+  let keyRemoved = false;
+  if (setup) {
+    if (setup.model !== undefined) setServiceModel(setup.service, setup.model);
+    if (setup.clearApiKey) clearServiceKey(setup.service);
+    if (address !== undefined) keyRemoved = setCustomAddress(address);
+    if (setup.apiKey !== undefined) {
+      saveServiceKey(setup.service, setup.apiKey);
+      keyRemoved = false;
+    }
+  }
+  // keyRemoved: the custom address moved to another server, so its old key was deleted.
+  return NextResponse.json({ ok: true, keyRemoved });
+}
+
+function ownPort(req: Request): number | undefined {
+  try {
+    return Number(new URL(`http://${requestHost(req)}`).port || 80);
+  } catch {
+    return undefined;
+  }
 }

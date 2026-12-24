@@ -15,7 +15,9 @@ import { instanceMark } from "@/lib/phone/secret";
 import { sql } from "drizzle-orm";
 import { getEngineClient } from "@/lib/engine";
 import { readGrokApiKey } from "@/lib/grok/secrets";
+import type { ConnectionMode } from "@/lib/grok/mode";
 import { getLyricsClient } from "@/lib/lyrics";
+import type { ServiceSummary } from "@/lib/providers/service";
 import { env } from "@/lib/env";
 import { BASE_DIT_MODEL, BASE_MODEL_SETUP, baseModelOnDisk } from "@/lib/engine/base-model";
 
@@ -64,13 +66,15 @@ export async function GET(req?: Request) {
   }
 
   const grokKey = readGrokApiKey();
-  let mode: "local" | "grok" | "grok-subscription" = "local";
+  let mode: ConnectionMode = "local";
+  let service: ServiceSummary = { id: null, name: null, configured: false };
   let lyricsPolicy: "standard" | "unrestricted" = "standard";
   if (dbOk) {
     try {
       const prefs = await import("@/lib/grok/mode");
       mode = prefs.getConnectionMode();
       lyricsPolicy = prefs.getLyricsPolicy();
+      service = (await import("@/lib/providers/service")).summarizeService();
     } catch {
       // A broken settings table must not take down the readiness probe.
     }
@@ -88,6 +92,7 @@ export async function GET(req?: Request) {
       lyricsPolicy,
       grokConfigured: grokKey.key != null,
       grokKeySource: grokKey.source,
+      service,
     },
     extend: {
       model: BASE_DIT_MODEL,

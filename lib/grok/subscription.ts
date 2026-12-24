@@ -11,7 +11,7 @@ import { buildGrokMessages, parseGrokPlan, type SongPlan } from "@/lib/grok/plan
 import { recordGrokUsage } from "@/lib/grok/usage";
 import type { LyricsBrief } from "@/lib/lyrics/types";
 
-export async function planWithGrokSubscription(brief: LyricsBrief): Promise<SongPlan> {
+export async function planWithGrokSubscription(brief: LyricsBrief, abandoned?: AbortSignal): Promise<SongPlan> {
   const messages = buildGrokMessages(brief);
   const system = messages[0]?.content ?? "";
   const prompt = messages[1]?.content ?? brief.prompt;
@@ -22,6 +22,7 @@ export async function planWithGrokSubscription(brief: LyricsBrief): Promise<Song
     model,
     home: process.env.HOME?.trim() || os.homedir(),
     configuredPath: process.env.GROK_BIN?.trim() || undefined,
+    signal: abandoned,
   });
   recordGrokUsage(usageFrom(output));
   return parseGrokPlan(output.text);

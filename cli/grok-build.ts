@@ -43,7 +43,7 @@ const ResultSchema = z
   })
   .passthrough();
 
-export type GrokBuildKind = "missing" | "unauthenticated" | "timeout" | "output" | "protocol" | "exit";
+export type GrokBuildKind = "missing" | "unauthenticated" | "timeout" | "output" | "protocol" | "exit" | "abandoned";
 
 export class GrokBuildError extends Error {
   readonly kind: GrokBuildKind;
@@ -374,9 +374,15 @@ export async function runGrokBuild(input: {
   timeoutMs?: number;
   env?: Record<string, string | undefined>;
   hooks?: GrokRunHooks;
+  /** Aborted when nobody waits for the reply. A run still in line does not start. */
+  signal?: AbortSignal;
 }): Promise<GrokBuildOutput> {
   const sourceEnv = input.env ?? process.env;
   return withSlot(concurrencyLimit(sourceEnv), () => executeGrok(input, sourceEnv));
+}
+
+function abandonedError(): GrokBuildError {
+  return new GrokBuildError("abandoned", "The request was cancelled.");
 }
 
 async function executeGrok(
@@ -388,9 +394,11 @@ async function executeGrok(
     configuredPath?: string;
     timeoutMs?: number;
     hooks?: GrokRunHooks;
+    signal?: AbortSignal;
   },
   sourceEnv: Record<string, string | undefined>,
 ): Promise<GrokBuildOutput> {
+  if (input.signal?.aborted) throw abandonedError();
   const binary = resolveGrokBinary({
     home: input.home,
     configuredPath: input.configuredPath ?? sourceEnv.GROK_BIN,
@@ -473,6 +481,8 @@ async function executeGrok(
       if (child) killGroup(child);
     }, resolveTimeout(sourceEnv, input.timeoutMs));
     killer.unref();
+    const onAbandoned = () => killGroup(proc);
+    input.signal?.addEventListener("abort", onAbandoned, { once: true });
 
     const code = await new Promise<number | null>((resolve) => {
       proc.on("error", () => {
@@ -486,6 +496,8 @@ async function executeGrok(
     });
     clearTimeout(killer);
     disarmKill(proc);
+    input.signal?.removeEventListener("abort", onAbandoned);
+    if (input.signal?.aborted) throw abandonedError();
 
     const errText = stderrTrimmed
       ? `${stderrHead.toString("utf8")}\n…\n${stderrTail.toString("utf8")}`

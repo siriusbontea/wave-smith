@@ -77,6 +77,8 @@ Browser → Wavesmith (Next.js @ :3000) → ACE-Step REST API (@ :8001)
 
 - `lib/engine/` — `EngineClient` + `AceStepClient` + `MockEngineClient`
 - `lib/lyrics/` — `LyricsClient` + `OllamaLyricsClient` + `MockLyricsClient`
+- `lib/grok/` — opt-in Grok hybrid and Grok subscription, and `mode.ts`, which decides who writes the words
+- `lib/providers/` — opt-in lyric services with the person's own key (`catalog.ts` is the only list of them). Rules: a saved key goes only to the service it was saved for (`LYRICS_API_KEY` from the environment goes to whatever custom address is set, and Settings must say so); a failure falls back to the local writer, never to another paid service; redirects are not followed; a request nobody waits for is not sent, or is stopped; a pattern applied to a reply must be fast on the worst text (`parseGrokPlan`); a custom address passes `address.ts` when it is saved and again when it is used; a phone can use the service, not set it or see its setup. Sources and limits: [docs/PROVIDERS.md](docs/PROVIDERS.md)
 
 Stub failing externals behind these interfaces; log in [docs/ESCAPE_HATCHES.md](docs/ESCAPE_HATCHES.md).
 

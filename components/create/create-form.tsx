@@ -5,14 +5,14 @@
  * optionally set lyrics, language, style, and instrumental, then Forge.
  * Simple/Advanced tabs stay so duration, variations, and the finer controls
  * (BPM, key, seed, Enhance) remain reachable. Generate Lyrics follows the
- * connection setting: local Ollama by default, Grok only in hybrid mode.
+ * connection setting: local Ollama by default, a hosted service only when chosen.
  *
  * Style tags have no engine field: they're appended to the prompt.
  */
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,11 +27,13 @@ import {
   fetchHealth,
   forge,
   generateLyrics,
+  isAbortError,
   type ForgeParams,
   type LyricsResult,
 } from "@/lib/client/api";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
+import { sentenceStart } from "@/lib/providers/catalog";
 import { VOCAL_LANGUAGES, VOCAL_LANGUAGE_LABELS, type VocalLanguage } from "@/lib/lyrics/language";
 
 /** Six one-click presets (spec §9.2). */
@@ -123,8 +125,17 @@ export function CreateForm() {
     onError: (err) => reportActionError("Couldn't start the forge", err),
   });
 
+  // One click, one request: some writers cost money. The ref is set at once, and
+  // `isPending` only after a render, which a fast second click can beat.
+  const writing = useRef<AbortController | null>(null);
+  // Leaving this page loses the answer, so stop the request too.
+  useEffect(() => () => writing.current?.abort(), []);
+
   const lyricsMutation = useMutation({
-    mutationFn: generateLyrics,
+    mutationFn: (params: Parameters<typeof generateLyrics>[0]) => generateLyrics(params, writing.current?.signal),
+    onSettled: () => {
+      writing.current = null;
+    },
     onSuccess: (result: LyricsResult) => {
       setLyrics(result.lyrics);
       setLyricsNotice(result.notice);
@@ -134,7 +145,12 @@ export function CreateForm() {
           result.plan.bpm ? `${result.plan.bpm} bpm` : null,
           result.plan.keyScale,
         ].filter(Boolean);
-        setPlanNote(bits.length ? `Plan from Grok: ${bits.join(" · ")}` : "Grok drafted the lyrics. Audio still forges locally.");
+        const writer = result.service ?? "Grok";
+        setPlanNote(
+          bits.length
+            ? `Plan from ${writer}: ${bits.join(" · ")}`
+            : `${sentenceStart(writer)} drafted the lyrics. Audio still forges locally.`,
+        );
         if (!bpm.trim() && result.plan.bpm) setBpm(String(result.plan.bpm));
         if (keyScale === "auto" && result.plan.keyScale) {
           const normalized = normalizeKeyScale(result.plan.keyScale);
@@ -153,9 +169,15 @@ export function CreateForm() {
         toast("Lyrics", { description: result.notice });
       } else if (result.source === "grok" || result.source === "grok-subscription") {
         toast.success("Lyrics ready", { description: "Grok drafted the words. Forge still runs locally." });
+      } else if (result.source === "service" && result.service) {
+        toast.success("Lyrics ready", {
+          description: `${sentenceStart(result.service)} drafted the words. Forge still runs locally.`,
+        });
       }
     },
-    onError: (err) => toast.error("Lyric writing failed", { description: err.message }),
+    onError: (err) => {
+      if (!isAbortError(err)) toast.error("Lyric writing failed", { description: err.message });
+    },
   });
 
   const enhanceMutation = useMutation({
@@ -210,7 +232,11 @@ export function CreateForm() {
       connection.lyricsPolicy !== "unrestricted" &&
       connection.grokConfigured) ||
     (connection?.mode === "grok-subscription" && connection.lyricsPolicy !== "unrestricted");
-  const lyricsAvailable = (health?.lyrics.available ?? false) || grokReady;
+  const service = connection?.service;
+  const serviceReady =
+    connection?.mode === "service" && connection.lyricsPolicy !== "unrestricted" && service?.configured === true;
+  const writerName = grokReady ? "Grok" : serviceReady ? service.name : null;
+  const lyricsAvailable = (health?.lyrics.available ?? false) || writerName !== null;
   const enhanceReady =
     health?.mockEngine ||
     (health?.engine.state === "ready" && health.engine.llmInitialized);
@@ -323,7 +349,9 @@ export function CreateForm() {
                     size="sm"
                     data-testid="generate-lyrics"
                     disabled={!prompt.trim() || lyricsMutation.isPending || enhanceMutation.isPending || instrumental}
-                    onClick={() =>
+                    onClick={() => {
+                      if (writing.current) return;
+                      writing.current = new AbortController();
                       lyricsMutation.mutate({
                         prompt,
                         tags: styleTags
@@ -335,10 +363,10 @@ export function CreateForm() {
                           : [],
                         explicit: explicitLyrics,
                         language: vocalLanguage === "auto" ? undefined : vocalLanguage,
-                      })
-                    }
+                      });
+                    }}
                   >
-                    {lyricsMutation.isPending ? "Writing…" : grokReady ? "Write with Grok" : "Generate lyrics"}
+                    {lyricsMutation.isPending ? "Writing…" : writerName ? `Write with ${writerName}` : "Generate lyrics"}
                   </Button>
                 </>
               )}
@@ -405,6 +433,16 @@ export function CreateForm() {
             (connection.mode === "grok" || connection.mode === "grok-subscription") ? (
             <p className="text-xs text-muted-foreground">
               Unrestricted lyrics stays on this machine — Grok is not used.
+            </p>
+          ) : connection?.lyricsPolicy === "unrestricted" && connection.mode === "service" ? (
+            <p className="text-xs text-muted-foreground">
+              Unrestricted lyrics stays on this machine — {service?.name ?? "the other service"} is not used.
+            </p>
+          ) : connection?.mode === "service" ? (
+            <p className="text-xs text-muted-foreground" data-testid="service-note">
+              {serviceReady
+                ? `Write with ${service.name} sends your description, style, language and the Explicit choice there. The song is still forged on this computer.`
+                : "Another service is on, but it is not set up yet. Lyrics stay local until you finish in Settings on the computer."}
             </p>
           ) : connection?.mode === "grok-subscription" ? (
             <p className="text-xs text-muted-foreground">

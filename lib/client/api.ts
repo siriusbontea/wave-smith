@@ -49,10 +49,12 @@ export interface HealthView {
   };
   lyrics: { available: boolean; model: string };
   connection?: {
-    mode: "local" | "grok" | "grok-subscription";
+    mode: "local" | "grok" | "grok-subscription" | "service";
     lyricsPolicy: "standard" | "unrestricted";
     grokConfigured: boolean;
     grokKeySource: "env" | "file" | "none";
+    /** The service "Another service (your own key)" would use. */
+    service?: { id: string | null; name: string | null; configured: boolean };
   };
   extend?: {
     model: string;
@@ -211,7 +213,9 @@ export async function forge(params: ForgeParams): Promise<{ jobId: string; merge
 
 export interface LyricsResult {
   lyrics: string;
-  source: "grok" | "grok-subscription" | "local";
+  source: "grok" | "grok-subscription" | "service" | "local";
+  /** Its name, when source is "service". */
+  service?: string;
   notice: string | null;
   plan: {
     lyrics: string;
@@ -224,17 +228,21 @@ export interface LyricsResult {
   } | null;
 }
 
-export async function generateLyrics(params: {
-  prompt: string;
-  tags?: string[];
-  explicit?: boolean;
-  language?: string;
-  structureHints?: string;
-}): Promise<LyricsResult> {
+export async function generateLyrics(
+  params: {
+    prompt: string;
+    tags?: string[];
+    explicit?: boolean;
+    language?: string;
+    structureHints?: string;
+  },
+  signal?: AbortSignal,
+): Promise<LyricsResult> {
   const res = await request("/api/lyrics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
+    signal,
   });
   return jsonOrThrow<LyricsResult>(res);
 }

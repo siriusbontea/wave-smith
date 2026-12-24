@@ -493,6 +493,55 @@ describe("phone gateway", () => {
     expect(gone.status).toBe(401);
   });
 
+  it("abandons the app's request when the phone leaves first, and leaves a normal one alone", async () => {
+    setPhoneAccessEnabled(true);
+    const device = redeemInvite({
+      code: ensureInvite().code,
+      label: "iPhone",
+      address: "127.0.0.1",
+      userAgent: "iPhone",
+    });
+    const seen: Array<{ url?: string; body: string; hungUp: boolean }> = [];
+    const app = http.createServer((req, res) => {
+      const entry = { url: req.url, body: "", hungUp: false };
+      seen.push(entry);
+      req.on("data", (chunk) => (entry.body += chunk));
+      res.on("close", () => (entry.hungUp = !res.writableFinished));
+      // "/api/lyrics" is never answered, like a slow writer. The rest take a moment.
+      if (req.url !== "/api/lyrics") setTimeout(() => res.end("done"), 100);
+    });
+    const appPort = await listen(app);
+    const gateway = await startPhoneGateway({ host: "127.0.0.1", port: 0, upstreamPort: appPort });
+    servers.push(gateway);
+    const origin = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+    const post = (route: string, signal?: AbortSignal) =>
+      fetch(`${origin}${route}`, {
+        method: "POST",
+        signal,
+        headers: {
+          "content-type": "application/json",
+          origin,
+          [WAVESMITH_REQUEST_HEADER]: "1",
+          cookie: `${PHONE_COOKIE}=${encodeURIComponent(device!.token)}`,
+        },
+        body: JSON.stringify({ prompt: "rain" }),
+      });
+
+    const phone = new AbortController();
+    const left = post("/api/lyrics", phone.signal).catch((err: Error) => err.name);
+    await expect.poll(() => seen[0]?.body).toBe('{"prompt":"rain"}');
+    expect(seen[0]!.hungUp).toBe(false);
+    phone.abort();
+    expect(await left).toBe("AbortError");
+    await expect.poll(() => seen[0]!.hungUp).toBe(true);
+
+    const stayed = await post("/api/generate");
+    expect(stayed.status).toBe(200);
+    expect(await stayed.text()).toBe("done");
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({ url: "/api/generate", body: '{"prompt":"rain"}', hungUp: false });
+  });
+
   it("makes parallel wrong codes wait one after another", async () => {
     rotateInvite();
     const app = http.createServer((_req, res) => {

@@ -244,6 +244,33 @@ describe("Grok Build CLI", () => {
     }
   });
 
+  it("an abandoned call is stopped, and one still in line never starts", async () => {
+    setMode("hang");
+    const calls = () => (fs.existsSync(callsLog) ? fs.readFileSync(callsLog, "utf8").length : 0);
+    const before = calls();
+    const run = (signal: AbortSignal) =>
+      runGrokBuild({
+        prompt: "p",
+        systemPrompt: "s",
+        home: os.homedir(),
+        configuredPath: fixture,
+        timeoutMs: 20_000,
+        signal,
+      }).then(
+        () => null,
+        (error: unknown) => (error as GrokBuildError).kind,
+      );
+    const [running, waiting] = [new AbortController(), new AbortController()];
+    const first = run(running.signal);
+    const second = run(waiting.signal);
+    await expect.poll(calls, { timeout: 10_000 }).toBeGreaterThan(before);
+    const afterFirst = calls();
+    waiting.abort();
+    running.abort();
+    expect(await Promise.all([first, second])).toEqual(["abandoned", "abandoned"]);
+    expect(calls()).toBe(afterFirst);
+  });
+
   it("runs one subscription call at a time", async () => {
     setMode("slow");
     const started = Date.now();

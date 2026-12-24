@@ -31,12 +31,12 @@ Each phone shows its name, when it paired, when it was last seen, and its addres
 ## What a phone cannot do
 
 - Reach the music engine, Ollama, or anything except through Wavesmith.
-- See or change the xAI key.
-- Turn on Grok, change the lyrics setting, change the light or dark setting stored on the computer, run test generation, or import a library file. Do those on the computer.
+- See or change the xAI key, or the key, address or model of another lyrics service. It is told the name of the chosen service, not the last four characters of its key.
+- Turn on Grok or another lyrics service, change the lyrics setting, change the light or dark setting stored on the computer, run test generation, or import a library file. Do those on the computer.
 
 A phone can choose its own look, colors, and light or dark in Settings. They stay on that phone.
 
-The phone can still create songs, play them, edit them, and download them.
+The phone can still create songs, play them, edit them, and download them. If Grok or another lyrics service is on, **Write with …** on the phone uses it, with the key on the computer, and that company may charge for it.
 
 ## Home Wi-Fi (advanced)
 

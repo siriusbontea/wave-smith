@@ -23,7 +23,7 @@ Screenshots in this README are from demo mode. Playback is the bundled sample cl
 - **Playback** — one global player + waveform; seeking works (HTTP Range support)
 - **Stems** — Demucs separation → vocals / drums / bass / other + ZIP download
 - **MIDI** — approximate audio→MIDI transcription (Basic Pitch) from full mix or individual stems
-- **Settings** — engine health, storage stats, light or dark, eight looks with adjustable colors, local-only or optional Grok hybrid, unrestricted lyrics, optional test generation
+- **Settings** — engine health, storage stats, light or dark, eight looks with adjustable colors, local-only, optional Grok, or another lyrics service with your own key, unrestricted lyrics, optional test generation
 
 Optional **Generate Lyrics** uses a local [Ollama](https://ollama.com) model. If Ollama is not installed, that button hides and everything else still works.
 
@@ -280,6 +280,14 @@ Settings → Connection → **Grok subscription (via Grok Build)** uses the Grok
 
 Prompts are sent to xAI. If the CLI is missing or signed out, Wavesmith says so and uses the local lyrics writer when Ollama is running. It does not silently switch to the API-key hybrid. Setup, limits, and troubleshooting: [docs/GROK-SUBSCRIPTION.md](docs/GROK-SUBSCRIPTION.md).
 
+### Another service (your own key)
+
+Settings → Connection → **Another service (your own key)** writes lyrics with **OpenAI**, **Google Gemini**, **OpenRouter**, or a **custom address** that speaks the OpenAI chat format, such as a model server on this computer. Choose a service, check the model name, paste your key, and Create shows **Write with OpenAI** (or whichever you chose). You pay that company directly.
+
+Your description, style, language and the Explicit choice are sent to that service. It applies its own content rules and may refuse; Wavesmith adds no filter of its own. If it refuses or fails, Wavesmith says so and uses the local lyrics writer when Ollama is running. It never tries a second paid service. **Unrestricted lyrics** keeps these services off too.
+
+These presets were not run against a live account. Their addresses and model names were checked on the providers' own pages on 2026-12-24. What is sent where, where keys are kept, and which addresses are allowed: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
 ---
 
 ## Editing a song
@@ -408,6 +416,7 @@ All variables are documented in [`.env.example`](.env.example). Common ones:
 | `XAI_API_KEY` | unset | Optional. Grok hybrid only. Prefer this or the Settings key file — never commit it |
 | `XAI_MODEL` | `grok-4` | xAI chat model for lyric planning |
 | `XAI_API_BASE` | `https://api.x.ai/v1` | OpenAI-compatible chat base URL |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `LYRICS_API_KEY` | unset | Optional. Used only when that service is chosen in Settings (`LYRICS_API_KEY` is for the custom address) |
 
 ### Where files live (`DATA_DIR`, default `./data`)
 
@@ -418,6 +427,7 @@ All variables are documented in [`.env.example`](.env.example). Common ones:
 | `data/audio/<song-id>/stems/` | Demucs stems (`vocals`, `drums`, `bass`, `other`) |
 | `data/audio/<song-id>/midi/` | Basic Pitch MIDI exports (`master`, stem names) |
 | `data/xai-api-key` | Optional Grok key, if you saved one in Settings (never commit) |
+| `data/openai-api-key`, `data/gemini-api-key`, `data/openrouter-api-key`, `data/custom-service-api-key` | The same, for the other lyrics services |
 
 **Settings → Storage** shows your data and audio directory paths on disk.
 
@@ -431,7 +441,8 @@ Browser  →  Wavesmith (Next.js @ :3000)  →  ACE-Step REST API (@ :8001)
                 ├── ./data/audio
                 ├── Demucs CLI (stems)
                 ├── Ollama (optional local lyrics)
-                └── xAI Grok (optional; lyrics + plan only, off by default)
+                ├── xAI Grok (optional; lyrics + plan only, off by default)
+                └── another lyrics service (optional, your own key, off by default)
 ```
 
 - One in-process job queue (concurrency 1 toward the engine)

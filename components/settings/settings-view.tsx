@@ -11,10 +11,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Appearance } from "@/components/settings/appearance";
+import { type OtherServiceState, OtherService, UnusedKeys } from "@/components/settings/other-service";
 import { PhoneAccess } from "@/components/settings/phone-access";
 import { forge, withWavesmithHeaders } from "@/lib/client/api";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
+
+type ConnectionModeName = "local" | "grok" | "grok-subscription" | "service";
 
 interface SettingsResponse {
   settings: Record<string, string>;
@@ -33,7 +36,7 @@ interface SettingsResponse {
   measuredGenerationS: number | null;
   extend?: { model: string; ready: boolean };
   connection?: {
-    mode: "local" | "grok" | "grok-subscription";
+    mode: ConnectionModeName;
     lyricsPolicy: "standard" | "unrestricted";
     grokConfigured: boolean;
     grokKeySource: "env" | "file" | "none";
@@ -48,12 +51,15 @@ interface SettingsResponse {
         today: { requests: number; totalTokens: number; costUsd: number };
       };
     };
+    service?: OtherServiceState;
   };
 }
 
-function connectionLabel(mode: "local" | "grok" | "grok-subscription" | undefined): string {
+function connectionLabel(connection: SettingsResponse["connection"]): string {
+  const mode = connection?.mode;
   if (mode === "grok") return "Grok hybrid";
   if (mode === "grok-subscription") return "Grok subscription (via Grok Build)";
+  if (mode === "service") return `another service (${connection?.service?.name ?? "none chosen yet"})`;
   return "local only";
 }
 
@@ -106,7 +112,7 @@ async function fetchSettings(): Promise<SettingsResponse> {
   return res.json() as Promise<SettingsResponse>;
 }
 
-async function patchSettings(body: Record<string, unknown>): Promise<void> {
+async function patchSettings(body: Record<string, unknown>): Promise<{ keyRemoved?: boolean }> {
   const res = await fetch(
     "/api/settings",
     withWavesmithHeaders({
@@ -115,7 +121,13 @@ async function patchSettings(body: Record<string, unknown>): Promise<void> {
       body: JSON.stringify(body),
     }),
   );
-  if (!res.ok) throw new Error("Failed to save settings");
+  const reply = (await res.json().catch(() => ({}))) as {
+    keyRemoved?: boolean;
+    error?: string;
+    issues?: Array<{ message: string }>;
+  };
+  if (!res.ok) throw new Error(reply.issues?.[0]?.message ?? reply.error ?? "Failed to save settings");
+  return reply;
 }
 
 export function SettingsView() {
@@ -231,11 +243,12 @@ export function SettingsView() {
         <h2 className="font-medium">Connection</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Local only is the default and works with no network and no key. Grok hybrid can draft
-          lyrics and a tempo, key, and structure. The song itself is still forged here.
+          lyrics and a tempo, key, and structure, and so can another service with your own key. The
+          song itself is still forged here.
         </p>
         {onPhone ? (
           <p className="mt-4 text-sm text-muted-foreground">
-            Change this on the computer. Mode is {connectionLabel(data.connection?.mode)}. Lyrics are{" "}
+            Change this on the computer. Mode is {connectionLabel(data.connection)}. Lyrics are{" "}
             {data.connection?.lyricsPolicy === "unrestricted" ? "unrestricted" : "standard"}.
           </p>
         ) : (
@@ -253,6 +266,7 @@ export function SettingsView() {
                 <SelectItem value="local">Local only</SelectItem>
                 <SelectItem value="grok">Grok hybrid</SelectItem>
                 <SelectItem value="grok-subscription">Grok subscription (via Grok Build)</SelectItem>
+                <SelectItem value="service">Another service (your own key)</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -283,7 +297,7 @@ export function SettingsView() {
         ) : null}
         {data.connection?.lyricsPolicy === "unrestricted" ? (
           <p className="mt-3 text-sm text-muted-foreground" role="status">
-            Unrestricted keeps Grok out of the path, even if hybrid is selected. Your lyrics go to
+            Unrestricted keeps Grok and every other service out of the path, even if one is selected. Your lyrics go to
             the local engine as written. Wavesmith does not add a content filter.
           </p>
         ) : null}
@@ -292,11 +306,18 @@ export function SettingsView() {
             No key yet, so lyrics stay on this computer.
           </p>
         ) : null}
+        {!onPhone && data.connection?.mode === "service" && data.connection.service ? (
+          <OtherService
+            state={data.connection.service}
+            unrestricted={data.connection.lyricsPolicy === "unrestricted"}
+            save={patchSettings}
+          />
+        ) : null}
         {data.client === "phone" ? (
           <p className="mt-4 text-sm text-muted-foreground">
             The API key stays on the computer. It is not sent to this phone.
           </p>
-        ) : (
+        ) : data.connection?.mode === "service" ? null : (
         <div className="mt-4 grid gap-1.5">
           <Label htmlFor="xai-key">xAI API key</Label>
           <p className="text-xs text-muted-foreground">
@@ -336,6 +357,14 @@ export function SettingsView() {
           </div>
         </div>
         )}
+        {!onPhone && data.connection?.service ? (
+          <UnusedKeys
+            state={data.connection.service}
+            shown={data.connection.mode === "service" ? data.connection.service.id : null}
+            xaiSaved={data.connection.mode === "service" && data.connection.grokKeySource === "file"}
+            save={patchSettings}
+          />
+        ) : null}
       </section>
 
       <section className="rounded-xl border bg-card p-4">

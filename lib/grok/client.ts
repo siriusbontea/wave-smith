@@ -20,10 +20,11 @@ export class GrokClient {
     return readGrokApiKey().key != null;
   }
 
-  async planLyrics(brief: LyricsBrief): Promise<SongPlan> {
+  async planLyrics(brief: LyricsBrief, abandoned?: AbortSignal): Promise<SongPlan> {
     const key = readGrokApiKey().key;
     if (!key) throw new GrokUnconfiguredError();
 
+    const timeout = AbortSignal.timeout(60_000);
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}/chat/completions`, {
@@ -37,7 +38,7 @@ export class GrokClient {
           temperature: 0.85,
           messages: buildGrokMessages(brief),
         }),
-        signal: AbortSignal.timeout(60_000),
+        signal: abandoned ? AbortSignal.any([timeout, abandoned]) : timeout,
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : "network error";
