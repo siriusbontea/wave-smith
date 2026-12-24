@@ -138,6 +138,8 @@ Then:
 2. Click **Forge**.
 3. Open **Library** and play the song.
 
+**Guide**, in the navigation, explains every screen with pictures. It is part of the app and needs no network.
+
 | Command | What it does |
 |---------|----------------|
 | `wavesmith start` | Start the engine and the app, then open the browser |
@@ -250,7 +252,7 @@ It also suggests a **planning model**. That is the part of the music engine that
 
 - **Download** gets Small or Large and shows progress. You can cancel. What has arrived stays on the disk, and **Remove files** deletes it; both ask first. A download is refused when the disk has too little room, while setup is running, and when the engine says the computer has too little memory for the model.
 - **Use** selects any model that is on the computer. If it is larger than the engine suggests, Settings warns you but does not stop you. It takes over the next time the engine loads its models: after you stop and start Wavesmith, or when you make a song longer.
-- If the files of the selected model are damaged, another one is used, and Settings and the song's job say so. If Standard is missing altogether, no song is started: the engine would download several GB without showing it. Settings and the job show the line to type in Terminal. It runs `scripts/setup.sh`, which downloads what is missing.
+- If the files of the selected model are damaged, another one is used, and Settings and the song's job say so. If Standard is missing altogether, no song is started: the engine would download several GB without showing it. Settings and the job show the line to type in Terminal. It runs the installer again (`scripts/install.sh`), which downloads what is missing and updates a copy without local changes. Stop Wavesmith first, with `wavesmith stop`.
 - Sizes come from the installed files and from Hugging Face, the memory figures from the engine's source. Whether a model was tried with Wavesmith is said next to it in Settings.
 - Demo mode only shows the chip and the memory, with an estimate.
 
@@ -352,6 +354,24 @@ Forge completes instantly using the bundled `public/demo-clip.mp3` (about 10 sec
 
 ---
 
+### Pictures in the Guide
+
+The pictures in `public/guide/` are taken from the running app in demo mode. After a screen has changed, take them again:
+
+```bash
+wavesmith stop                          # if Wavesmith runs from this folder
+pnpm exec playwright install chromium   # once
+MOCK_ENGINE=1 pnpm build
+pnpm guide:shots
+pnpm build                              # before you use this folder with the real engine
+```
+
+Stop Wavesmith first, because the demo build replaces the one it is running from. Build normally again afterwards, as in the last line.
+
+The script starts its own copy on port 3190 with a temporary library. It does not touch your songs. The songs, the computer, and the phone's address in the pictures are made up.
+
+---
+
 ## Production run
 
 ```bash
@@ -368,13 +388,17 @@ Same URLs: the app on **127.0.0.1:3000**, the engine on **127.0.0.1:8001**. `wav
 
 The app is not running, or the browser is on the wrong port. Run `wavesmith start` and use **http://127.0.0.1:3000**. `wavesmith doctor` names the fix when a check fails.
 
-### Banner says "Engine offline"
+### Banner says "The music engine is not running"
 
-Start both processes with `wavesmith start`, not the engine alone. `wavesmith logs` shows what they printed.
+Run `wavesmith stop`, then `wavesmith start`. `wavesmith logs` shows what they printed.
 
-### Banner says "Engine starting…" for a long time
+### Banner says "The music engine loads its models when you make the first song"
 
-The first song loads several GB of weights — normal once. Subsequent warm-ups are ~45 s.
+This is normal after a start, and waiting does not clear it. Press **Forge**: the models load then, about 45 seconds once they are on disk. Until they are loaded, Settings shows **Starting** and **Enhance** is off.
+
+### Banner says "The music engine is busy or not answering"
+
+If it stays, run `wavesmith stop`, then `wavesmith start`. A song that was being made has to be forged again.
 
 ### Model download stalls
 
@@ -427,6 +451,7 @@ With engine running and weights loaded:
 | `scripts/dev.sh` | Daily development (engine + hot-reload app) |
 | `scripts/start.sh` | Production-style local run without the `wavesmith` command |
 | `scripts/smoke.sh` | Verify full pipeline against real engine |
+| `scripts/guide-shots.mjs` | Take the Guide's pictures again (`pnpm guide:shots`) |
 
 ---
 

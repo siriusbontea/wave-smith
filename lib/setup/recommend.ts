@@ -66,12 +66,12 @@ export function planningLabel(name: string): string {
 
 /** How to get Standard back. `command` is setupCommand(); it comes last, so that it can be copied. */
 export function howToGetStandard(command: string): string {
-  return `To get it, open Terminal, paste this line and press Return: ${command}`;
+  return `To get it, open Terminal and type wavesmith stop. Then paste this line and press Return: ${command}`;
 }
 
-/** setup.sh sees any weight file as done, so the folder has to go first. */
+/** The installer runs setup.sh, which sees any weight file as done, so the folder has to go first. */
 export function howToRepairStandard(command: string): string {
-  return `To repair ${planningLabel(STANDARD)}, delete the folder checkpoints/${STANDARD} inside the music engine's folder. Then open Terminal, paste this line and press Return: ${command}`;
+  return `To repair ${planningLabel(STANDARD)}, open Terminal and type wavesmith stop. Delete the folder checkpoints/${STANDARD} inside the music engine's folder. Then paste this line and press Return: ${command}`;
 }
 
 export interface EngineTier {

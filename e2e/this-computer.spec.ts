@@ -10,7 +10,7 @@ import { dismissTourIfPresent } from "./helpers";
 const SMALL = "acestep-5Hz-lm-0.6B";
 const LARGE = "acestep-5Hz-lm-4B";
 
-const LINE = "To get it, open Terminal, paste this line and press Return: cd ~/Wavesmith && ./scripts/setup.sh";
+const LINE = "To get it, open Terminal and type wavesmith stop. Then paste this line and press Return: cd ~/Wavesmith && ./scripts/install.sh";
 
 /** The demo answer, turned into the one of a Mac with an engine. */
 async function pretend(page: Page, change: (report: SystemReport) => void): Promise<{ sent: unknown[]; report: SystemReport }> {
@@ -137,7 +137,7 @@ test("a fallback, a stop and a computer without a suggestion are said in words",
   await expect(page.getByTestId("this-computer")).not.toContainText("Suggested");
   report.planning.next = { model: null, note: null, stop: `Standard (1.7B) is not on this computer. ${LINE}` };
   report.planning.models[1]!.state = "missing";
-  report.setupCommand = "cd ~/Wavesmith && ./scripts/setup.sh";
+  report.setupCommand = "cd ~/Wavesmith && ./scripts/install.sh";
   await expect(page.getByTestId("planning-status")).toContainText(LINE, { timeout: 15_000 });
   await expect(page.getByTestId("planning-acestep-5Hz-lm-1.7B")).toContainText(`Not on this computer. ${LINE}`);
 });

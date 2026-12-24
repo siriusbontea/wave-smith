@@ -44,6 +44,7 @@ import {
   type MusicEngine,
 } from "@/lib/engine/hosted-catalog";
 import {
+  ENGINE_NOT_RUNNING,
   EngineOfflineError,
   type EngineClient,
   type EngineTake,
@@ -347,7 +348,7 @@ export class Queue {
     } catch (err) {
       const message =
         err instanceof EngineOfflineError
-          ? "The music engine is not running."
+          ? ENGINE_NOT_RUNNING
           : err instanceof Error
             ? err.message
             : "Unknown error";

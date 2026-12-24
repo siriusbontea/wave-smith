@@ -178,6 +178,10 @@ export class EngineLmUnavailableError extends Error {
   }
 }
 
+/** Said by a failed job and by Enhance. Stop comes first: while the page still answers, start alone does nothing. */
+export const ENGINE_NOT_RUNNING =
+  "The music engine is not running. On the computer, type wavesmith stop, then wavesmith start.";
+
 /** Engine process unreachable (connection refused / timeout). */
 export class EngineOfflineError extends Error {
   constructor(message = "Engine offline") {

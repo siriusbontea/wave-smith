@@ -1,0 +1,98 @@
+{
+  "setup": {
+    "width": 1024,
+    "height": 926
+  },
+  "first-visit": {
+    "width": 1600,
+    "height": 1120
+  },
+  "library": {
+    "width": 1600,
+    "height": 1634
+  },
+  "song": {
+    "width": 1600,
+    "height": 1440
+  },
+  "timing": {
+    "width": 1436,
+    "height": 658
+  },
+  "section": {
+    "width": 1452,
+    "height": 624
+  },
+  "longer": {
+    "width": 1452,
+    "height": 570
+  },
+  "titles": {
+    "width": 1468,
+    "height": 636
+  },
+  "parts": {
+    "width": 1520,
+    "height": 596
+  },
+  "notes": {
+    "width": 1520,
+    "height": 504
+  },
+  "create": {
+    "width": 1600,
+    "height": 948
+  },
+  "lyrics": {
+    "width": 1452,
+    "height": 750
+  },
+  "advanced": {
+    "width": 1504,
+    "height": 394
+  },
+  "forge": {
+    "width": 1520,
+    "height": 718
+  },
+  "undo": {
+    "width": 1428,
+    "height": 504
+  },
+  "engine": {
+    "width": 1276,
+    "height": 764
+  },
+  "this-computer": {
+    "width": 1260,
+    "height": 1462
+  },
+  "connection": {
+    "width": 1328,
+    "height": 648
+  },
+  "appearance": {
+    "width": 1328,
+    "height": 1978
+  },
+  "other-service": {
+    "width": 1328,
+    "height": 1492
+  },
+  "hosted-engine": {
+    "width": 1276,
+    "height": 1136
+  },
+  "phone-settings": {
+    "width": 1328,
+    "height": 1744
+  },
+  "phone-create": {
+    "width": 780,
+    "height": 1520
+  },
+  "engine-stopped": {
+    "width": 1600,
+    "height": 452
+  }
+}

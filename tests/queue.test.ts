@@ -239,7 +239,7 @@ describe("Queue (mock engine)", () => {
     expect(lmCold.warmUpCalled).toBe(true);
   });
 
-  it("maps an offline engine to a plain message", async () => {
+  it("maps an offline engine to a plain message that says what to do", async () => {
     class OfflineEngine extends MockEngineClient {
       override async health(): Promise<EngineHealth> {
         return {
@@ -254,7 +254,7 @@ describe("Queue (mock engine)", () => {
     const q = new Queue({ engine: new OfflineEngine(), pollMs: 5, timeoutMs: 5000 });
     const job = await waitForJob(q.enqueue("generate", payload()));
     expect(job.status).toBe("failed");
-    expect(job.error).toBe("The music engine is not running.");
+    expect(job.error).toBe("The music engine is not running. On the computer, type wavesmith stop, then wavesmith start.");
   });
 
   it("fails an expired/unknown task via the poll timeout (ENGINE_NOTES §3 safety net)", async () => {

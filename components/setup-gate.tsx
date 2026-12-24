@@ -3,6 +3,7 @@
  * Shown while setup is running, and when it failed or stopped, with a plain next step.
  * With a hosted music engine the studio stays open: it does not need the models.
  * Settings is never covered, so that choice can be made and undone at any time.
+ * Nor is the Guide, which explains what to do when setup fails.
  * A finished setup shows the studio. This gate also hides the engine-offline banner.
  */
 "use client";
@@ -50,8 +51,9 @@ export function useBlockingSetup(): SetupView | null {
 
 export function SetupGate({ children }: { children: ReactNode }) {
   const setup = useBlockingSetup();
-  const inSettings = usePathname().startsWith("/settings");
-  if (setup && !inSettings) return <SetupScreen status={setup} />;
+  const pathname = usePathname();
+  const open = pathname.startsWith("/settings") || pathname.startsWith("/guide");
+  if (setup && !open) return <SetupScreen status={setup} />;
   return children;
 }
 
@@ -116,6 +118,15 @@ function SetupScreen({ status }: { status: SetupView }) {
           </Link>
         </p>
       ) : null}
+      <p className="text-sm text-muted-foreground">
+        <Link
+          href={next ? "/guide#installer" : "/guide"}
+          className="text-foreground underline underline-offset-2"
+          data-testid="setup-guide"
+        >
+          {next ? "How to run the installer again" : "Read the Guide"}
+        </Link>
+      </p>
     </main>
   );
 }

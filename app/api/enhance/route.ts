@@ -13,7 +13,7 @@ import { z } from "zod";
 import { getEngineClient } from "@/lib/engine";
 import { hostedEngineInUse } from "@/lib/engine/choice";
 import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
-import { EngineLmUnavailableError, EngineOfflineError } from "@/lib/engine/types";
+import { ENGINE_NOT_RUNNING, EngineLmUnavailableError, EngineOfflineError } from "@/lib/engine/types";
 
 export const dynamic = "force-dynamic";
 
@@ -60,10 +60,7 @@ export async function POST(req: Request) {
       );
     }
     if (err instanceof EngineOfflineError) {
-      return NextResponse.json(
-        { error: "The music engine is not running. On the computer, type wavesmith stop, then wavesmith start." },
-        { status: 503 },
-      );
+      return NextResponse.json({ error: ENGINE_NOT_RUNNING }, { status: 503 });
     }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Enhance failed" },

@@ -477,7 +477,7 @@ describe("the choice of a planning model", () => {
     fetchMock.mockImplementation(async () => answer({}));
     for (const choose of [false, true]) {
       if (choose) expect((await patch({ planningModel: SMALL })).status).toBe(200);
-      expect((await report()).planning.next).toMatchObject({ model: null, stop: expect.stringMatching(/ && \.\/scripts\/setup\.sh$/) as string });
+      expect((await report()).planning.next).toMatchObject({ model: null, stop: expect.stringMatching(/ && \.\/scripts\/install\.sh$/) as string });
       const job = await forge();
       expect(job.status).toBe("failed");
       expect(job.error).toContain("Standard (1.7B) is not on this computer.");

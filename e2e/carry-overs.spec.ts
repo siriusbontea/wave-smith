@@ -437,7 +437,8 @@ test("the banner says when the engine is not there at all, and what to do", asyn
   installed = true;
   await page.reload();
   await expect(page.getByText("The music engine is not running.")).toBeVisible();
-  await expect(page.getByText("can restart Wavesmith in Terminal: wavesmith stop, then wavesmith start.")).toHaveCount(1);
+  // Without opening "How it works".
+  await expect(page.getByText("restart Wavesmith in Terminal: wavesmith stop, then wavesmith start.")).toBeVisible();
   await expect(banner).toHaveCount(0);
 });
 

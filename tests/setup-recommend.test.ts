@@ -107,7 +107,7 @@ describe("the engine's own answer", () => {
 
 describe("which planning model is loaded: a name that is not whole is never sent", () => {
   const load = (choice: typeof SMALL | typeof LARGE | null, whole: string[], standardThere = true, fallback = STANDARD) =>
-    decidePlanningLoad({ choice, fallback, whole: (name) => whole.includes(name), standardThere, command: "cd ~/Wavesmith && ./scripts/setup.sh" });
+    decidePlanningLoad({ choice, fallback, whole: (name) => whole.includes(name), standardThere, command: "cd ~/Wavesmith && ./scripts/install.sh" });
   it("takes the choice, then the default, then any whole one, and says so", () => {
     expect(load(null, [SMALL, STANDARD])).toEqual({ model: STANDARD, note: null, stop: null });
     expect(load(SMALL, [SMALL, STANDARD])).toEqual({ model: SMALL, note: null, stop: null });
@@ -158,21 +158,24 @@ describe("an engine installed elsewhere", () => {
 
 describe("the message says how to get Standard", () => {
   it("how to get it: the command is the last thing said, for a missing and for a damaged model", () => {
-    const command = "cd ~/Wavesmith && ./scripts/setup.sh";
+    const command = "cd ~/Wavesmith && ./scripts/install.sh";
     for (const standardThere of [true, false]) {
       const { stop } = decidePlanningLoad({ choice: null, fallback: STANDARD, whole: () => false, standardThere, command });
-      expect(stop).toContain("open Terminal, paste this line and press Return: ");
+      expect(stop).toContain("open Terminal and type wavesmith stop. ");
+      expect(stop).toContain("hen paste this line and press Return: ");
       expect(stop!.endsWith(command)).toBe(true);
     }
   });
 
-  it("how to get it: the command is one the README names, and it exists", () => {
-    expect(setupCommand("/Users/x/Wavesmith", "/Users/x")).toBe("cd ~/Wavesmith && ./scripts/setup.sh");
-    expect(setupCommand("/Users/x/My Music/it's", "/Users/x")).toBe("cd ~/'My Music/it'\\''s' && ./scripts/setup.sh");
-    expect(setupCommand("/Volumes/Big Disk/w", "/Users/x")).toBe("cd '/Volumes/Big Disk/w' && ./scripts/setup.sh");
+  it("how to get it: the command is the installer of this copy, and it exists", () => {
+    expect(setupCommand("/Users/x/Wavesmith", "/Users/x")).toBe("cd ~/Wavesmith && ./scripts/install.sh");
+    expect(setupCommand("/Users/x/My Music/it's", "/Users/x")).toBe("cd ~/'My Music/it'\\''s' && ./scripts/install.sh");
+    expect(setupCommand("/Volumes/Big Disk/w", "/Users/x")).toBe("cd '/Volumes/Big Disk/w' && ./scripts/install.sh");
+    expect(fs.statSync("scripts/install.sh").mode & 0o111).not.toBe(0);
+    expect(fs.readFileSync("scripts/install.sh", "utf8")).toContain('"$DEST/scripts/setup.sh"\n');
     expect(fs.readFileSync("README.md", "utf8")).toContain("\n./scripts/setup.sh\n");
     expect(fs.statSync("scripts/setup.sh").mode & 0o111).not.toBe(0);
-    // It fetches the bundle when Standard's weight file is missing.
+    // That step fetches the bundle when Standard's weight file is missing.
     expect(fs.readFileSync("scripts/setup.sh", "utf8")).toContain('"acestep-5Hz-lm-1.7B/model.safetensors"');
   });
 });

@@ -1,17 +1,17 @@
 /**
  * components/status-banner.tsx — the first-run honesty banner (spec §9.1).
  * Three states from /api/health: offline → how to start, or how to install;
- * starting → the one-time model download/warm-up message with elapsed time; ready → hidden.
+ * starting → make the first song, or it is on its way, or no answer; ready → hidden.
  * With a hosted music engine there is nothing to start: only a missing key shows.
- * An unfinished setup is said here on Settings, the one page it does not cover.
+ * An unfinished setup is said here on Settings and the Guide, which it does not cover.
  */
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment } from "react";
 import { useBlockingSetup } from "@/components/setup-gate";
-import { fetchHealth } from "@/lib/client/api";
+import { fetchHealth, fetchJobs } from "@/lib/client/api";
 
 /** This page still answers, so starting without stopping first would only say "already running" (cli/run.ts). */
 const RESTART = (
@@ -35,33 +35,11 @@ export function StatusBanner() {
   const state = data?.engine.state;
   const setup = useBlockingSetup();
 
-  // Elapsed-time display for the indeterminate "starting" state. All clock
-  // reads and state updates happen asynchronously inside the effect (render
-  // purity + no sync setState in effects).
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    if (state !== "starting") return;
-    const startedAt = Date.now();
-    const update = () => setElapsed(Math.floor((Date.now() - startedAt) / 1000));
-    const t0 = setTimeout(update, 0); // async initial tick (resets any stale value)
-    const t = setInterval(update, 1000);
-    return () => {
-      clearTimeout(t0);
-      clearInterval(t);
-    };
-  }, [state]);
-
   if (isError) {
     return (
       <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
-        <span className="font-medium">Couldn&apos;t reach Wavesmith.</span> Is it still running?
-        <details className="mt-1 text-muted-foreground">
-          <summary className="cursor-pointer">How it works</summary>
-          <p className="mt-1">
-            Start it with <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code> and
-            open <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:3000</code>.
-          </p>
-        </details>
+        <span className="font-medium">Couldn&apos;t reach Wavesmith.</span> If this line stays, start it in Terminal, on the
+        computer: <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code>.
       </div>
     );
   }
@@ -111,29 +89,63 @@ export function StatusBanner() {
     return (
       <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
         <span className="font-medium">The music engine is not running.</span> New songs cannot be
-        made until it starts. Demo mode does not need it.
+        made until it starts. On the computer, restart Wavesmith in Terminal: {RESTART}.
         <details className="mt-1 text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">
-            Whoever set up this computer can restart Wavesmith in Terminal: {RESTART}. If the engine was never
-            installed, run the installer again first, or choose a hosted music engine in Settings.
+            The music engine is the program that makes the sound. If it was never installed, run the installer again
+            first, or choose a hosted music engine in Settings. Demo mode does not need it.
           </p>
         </details>
       </div>
     );
   }
 
+  return <EngineStarting answered={data.engine.loadedModel !== null} />;
+}
+
+/**
+ * The engine is there, but no model is ready. Nothing loads the models before the
+ * first job (lib/queue), so waiting alone would not end this.
+ */
+function EngineStarting({ answered }: { answered: boolean }) {
+  // The same question and pace as the queue on Create, which may not be on this page.
+  const { data: jobs, isPending } = useQuery({
+    queryKey: ["jobs"],
+    queryFn: ({ signal }) => fetchJobs(signal),
+    refetchInterval: 3000,
+    enabled: answered,
+  });
+  const box = "border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm";
+
+  // It names its song model even before loading it. No name: no answer in time (see describeInUse).
+  if (!answered) {
+    return (
+      <div role="status" className={box} data-testid="engine-silent">
+        <span className="font-medium">The music engine is busy or not answering.</span> If this line stays, restart Wavesmith
+        in Terminal, on the computer: {RESTART}. A song that is being made then has to be forged again.
+      </div>
+    );
+  }
+  // Not yet known whether a song is on its way, and the two texts ask for opposite things.
+  if (isPending) return null;
+  if (jobs?.some((job) => job.type === "generate" && (job.status === "queued" || job.status === "running"))) {
+    return (
+      <div role="status" className={box} data-testid="engine-loading">
+        <span className="font-medium">The music engine is loading its models for your song.</span> The first song takes longer
+        than the ones after it. There is nothing else to do.
+      </div>
+    );
+  }
   return (
-    <div role="status" className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm">
-      <span className="font-medium">Engine starting…</span> First run downloads several GB of
-      model weights — this happens once. Warm-up takes about a minute with weights on disk.
-      <span className="text-muted-foreground"> ({elapsed}s elapsed)</span>
-      {elapsed >= 90 ? (
-        <span className="mt-1 block text-muted-foreground">
-          Models load on your first <strong>Forge</strong> — stem separation uses Demucs separately
-          and does not need the engine. If Forge also fails, restart Wavesmith in Terminal: {RESTART}.
-        </span>
-      ) : null}
+    <div role="status" className={box} data-testid="engine-starting">
+      <span className="font-medium">The music engine loads its models when you make the first song.</span> This is normal
+      after a start. Describe a song on{" "}
+      <Link href="/" className="underline underline-offset-2">
+        Create
+      </Link>{" "}
+      and press <strong className="font-medium">Forge</strong>. The first one takes longer than the ones after it. If Forge
+      fails, restart Wavesmith in Terminal, on the computer: {RESTART}.
     </div>
   );
 }
