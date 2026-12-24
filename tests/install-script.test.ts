@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const root = process.cwd();
 
@@ -89,7 +89,7 @@ describe("setup state", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("does not kill an unrelated setup-ui pid, and does not treat it as running", () => {
+  it("does not kill an unrelated setup-ui pid, and does not treat it as running", async () => {
     const child = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
     const pid = child.pid as number;
     const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
@@ -116,6 +116,8 @@ describe("setup state", () => {
     expect(start.status).toBe(0);
     expect(start.stdout).not.toMatch(/already running/);
     expect(start.stdout).toMatch(/Setup screen starting/);
+    // The script returns once the server is launched, which can be before the stand-in writes its pid.
+    await vi.waitFor(() => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n/), { timeout: 5_000, interval: 25 });
     const launched = fs.readFileSync(marker, "utf8").trim().split("\n").filter(Boolean);
     expect(launched).toHaveLength(1);
     const again = spawnSync("bash", [path.join(root, "scripts/setup-ui.sh"), "start"], {
@@ -140,4 +142,71 @@ describe("setup state", () => {
     }
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it("keeps track of its setup screen when the time zone changes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-setup-zone-"));
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    const marker = path.join(dir, "pnpm-pids");
+    fs.writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\necho $$ >> ${JSON.stringify(marker)}\nsleep 60\n`, { mode: 0o755 });
+    const pidFile = path.join(dir, "setup-ui.pid");
+    const setupUi = (action: string, zone: string) =>
+      spawnSync("bash", [path.join(root, "scripts/setup-ui.sh"), action], {
+        encoding: "utf8",
+        env: { ...process.env, TZ: zone, PATH: `${bin}:${process.env.PATH ?? ""}`, WAVESMITH_STATE_DIR: dir, HOME: dir },
+      });
+    let pid = 0;
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      expect(setupUi("start", "America/New_York").status).toBe(0);
+      await vi.waitFor(() => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n/), { timeout: 5_000, interval: 25 });
+      const record = fs.readFileSync(pidFile, "utf8");
+      pid = Number(record.split("\n")[0]);
+      expect(setupUi("start", "Asia/Tokyo").stdout).toMatch(/already running/);
+
+      // A record from an older version has local time and no zone. It is not proof, so nothing is touched.
+      const local = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C", TZ: "America/New_York" },
+      }).stdout.trim();
+      const older = record.replace(/\n.*\n/, `\n${local}\n`);
+      fs.writeFileSync(pidFile, older);
+      for (const action of ["stop", "start"]) {
+        const left = setupUi(action, "Asia/Tokyo");
+        expect(left.status, action).toBe(1);
+        expect(left.stderr, action).toMatch(/may still be running/);
+        expect(fs.readFileSync(pidFile, "utf8"), action).toBe(older);
+        expect(alive(), action).toBe(true);
+      }
+
+      // No time zone explains this gap, so the record is about another process.
+      fs.writeFileSync(pidFile, record.replace(/\n.*\n/, "\nThu Jan  1 00:00:01 2026\n"));
+      const stale = setupUi("stop", "Asia/Tokyo");
+      expect(stale.status).toBe(0);
+      expect(stale.stderr).toBe("");
+      expect(fs.existsSync(pidFile)).toBe(false);
+      expect(alive()).toBe(true);
+
+      fs.writeFileSync(pidFile, record);
+      expect(setupUi("stop", "Asia/Tokyo").status).toBe(0);
+      await vi.waitFor(() => expect(alive()).toBe(false), { timeout: 5_000, interval: 25 });
+      expect(fs.existsSync(pidFile)).toBe(false);
+    } finally {
+      if (pid) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // The stop already ended it.
+        }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

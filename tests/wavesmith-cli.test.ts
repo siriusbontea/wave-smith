@@ -2,15 +2,15 @@
  * wavesmith's command decisions: arguments, the pid lock, ports, and doctor.
  * The machine is a fake. Nothing here binds a port or shells out.
  */
-import { describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "../cli/args.ts";
 import { doctorChecks, doctorFailed, nodeMajor } from "../cli/doctor.ts";
 import { childEnv, loadEnvFile } from "../cli/envfile.ts";
-import { parseBtime, parseKernProcStart, parseProcStatStart, readProcessIdentity, isOurProcess, SUPERVISOR_MARKER } from "../cli/identity.ts";
+import { parseBtime, parseKernProcStart, parseLsofExecutable, parseProcStatStart, readProcessIdentity, isOurProcess, isUnprovenLocalStart, SUPERVISOR_MARKER, type ProcessIdentity } from "../cli/identity.ts";
 import {
   checkoutBlocksUninstall,
   classifyDelete,
@@ -38,6 +38,50 @@ function installerProgress(): string {
     message: "Setup finished",
     updatedAt: "2026-11-11T00:00:00.000Z",
   });
+}
+
+/** macOS temp paths sit behind the /var symlink. The plan and the guard report real paths. */
+function realTempDir(prefix: string): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+/** Run with TZ set, as a shell in another time zone would. */
+function inZone<T>(zone: string, task: () => T): T {
+  const previous = process.env.TZ;
+  process.env.TZ = zone;
+  const restore = () => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  };
+  let result: T;
+  try {
+    result = task();
+  } catch (err) {
+    restore();
+    throw err;
+  }
+  if (result instanceof Promise) void result.finally(restore).catch(() => {});
+  else restore();
+  return result;
+}
+
+/** A real Node process whose script path ends the way a Wavesmith process does. It waits to be stopped. */
+async function spawnStandIn(script: string, args: string[]) {
+  const dir = realTempDir("wavesmith-standin-");
+  const file = path.join(dir, script);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'process.stdout.write("up\\n");\nsetInterval(() => {}, 1000);\n');
+  const child = spawn(process.execPath, [file, ...args], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  await Promise.race([new Promise((resolve) => child.stdout.once("data", resolve)), exited]);
+  return {
+    pid: child.pid as number,
+    exited,
+    cleanup() {
+      child.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 const commands = ["start", "stop", "status", "open", "update", "doctor", "logs", "uninstall", "login"] as const;
@@ -462,8 +506,180 @@ describe("process identity", () => {
     expect(parseProcStatStart(`42 (cli/main.ts) ${fields.join(" ")}`)).toBe("424242");
     expect(parseProcStatStart(`7 (next (server)) ${fields.join(" ").replace("424242", "99")}`)).toBe("99");
     expect(parseBtime("cpu 1\nbtime 1700000000\n")).toBe("1700000000");
-    expect(parseProcStatStart(fs.readFileSync("/proc/self/stat", "utf8"))).toMatch(/^\d+$/);
     expect(parseKernProcStart("p_starttime = { tv_sec = 1700000000 tv_usec = 42 }")).toBe("1700000000.000042");
+    const self = readProcessIdentity(process.pid);
+    if (fs.existsSync("/proc/self/stat")) {
+      const ticks = parseProcStatStart(fs.readFileSync("/proc/self/stat", "utf8"));
+      expect(ticks).toMatch(/^\d+$/);
+      expect(self?.startedAt.endsWith(`:${ticks}`)).toBe(true);
+    } else {
+      // The recorded start is whole seconds, or seconds.microseconds where sysctl reports it.
+      const started = self?.startedAt ?? "";
+      const at = /^\d+\.\d{6}$/.test(started) ? Number(started) * 1000 : Date.parse(started);
+      expect(Math.abs(at - performance.timeOrigin)).toBeLessThan(5_000);
+    }
+    expect(readProcessIdentity(process.pid)?.startedAt).toBe(self?.startedAt);
+    expect(fs.realpathSync(self?.executable ?? "")).toBe(fs.realpathSync(process.execPath));
+  });
+
+  it("reads the program from lsof, not a library it loaded", () => {
+    const listing = "p10\nftxt\nn/opt/homebrew/Cellar/node/26/bin/node\nftxt\nn/opt/lib/libuv.dylib\nftxt\nn/usr/lib/dyld\n";
+    expect(parseLsofExecutable(listing)).toBe("/opt/homebrew/Cellar/node/26/bin/node");
+    expect(parseLsofExecutable("p10\n")).toBe("");
+  });
+
+  it("reads the same start time in every time zone", () => {
+    const read = (zone: string) => inZone(zone, () => readProcessIdentity(process.pid));
+    const tokyo = read("Asia/Tokyo");
+    const newYork = read("America/New_York");
+    expect(tokyo?.startedAt).toBeTruthy();
+    expect(newYork?.startedAt).toBe(tokyo?.startedAt);
+    // The zone really was different for the two reads.
+    if (process.platform === "darwin") expect(newYork?.localStartedAt).not.toBe(tokyo?.localStartedAt);
+  });
+
+  it("stops a real app process when the supervisor is already dead", async () => {
+    const app = await spawnStandIn("next", ["start", "--hostname", "127.0.0.1"]);
+    const gone = spawnSync(process.execPath, ["-e", ""]);
+    try {
+      const io = fakeIo();
+      io.written[`${io.stateDir}/wavesmith.pid`] = serializePid({
+        supervisorPid: gone.pid,
+        enginePid: null,
+        appPid: app.pid,
+        port: 3000,
+        startedAt: "gone",
+        engineStartedAt: null,
+        appStartedAt: readProcessIdentity(app.pid)?.startedAt ?? "",
+      });
+      io.processIdentity = (asked) => readProcessIdentity(asked);
+      const signaled: number[] = [];
+      io.signal = (target, signal) => {
+        signaled.push(target);
+        process.kill(target, signal);
+      };
+      expect(await inZone("Asia/Tokyo", () => run(["stop"], io))).toBe(0);
+      expect(signaled).toEqual([app.pid]);
+      expect(io.out).toMatch(/Wavesmith stopped/);
+      await app.exited;
+    } finally {
+      app.cleanup();
+    }
+  });
+
+  describe("a pid file written before start times named their zone", () => {
+    const local = "Wed Dec 23 22:36:13 2026";
+    const program = { command: "node /w/cli/main.ts __supervise", executable: "/usr/bin/node" };
+    const older = (identity: ProcessIdentity) => {
+      const io = fakeIo();
+      io.written[`${io.stateDir}/wavesmith.pid`] = serializePid({
+        supervisorPid: 9,
+        enginePid: null,
+        appPid: null,
+        port: 3000,
+        startedAt: local,
+        engineStartedAt: null,
+        appStartedAt: null,
+      });
+      let living = true;
+      io.processIdentity = (pid) => (pid === 9 && living ? identity : null);
+      io.pidAlive = () => living;
+      const signaled: number[] = [];
+      io.signal = (pid) => {
+        signaled.push(pid);
+        living = false;
+      };
+      return { io, signaled };
+    };
+
+    it("still stops the copy while the zone is unchanged", async () => {
+      const { io, signaled } = older({ ...program, startedAt: "Thu Dec 24 03:36:13 2026 UTC", localStartedAt: local });
+      expect(await run(["stop"], io)).toBe(0);
+      expect(signaled).toEqual([9]);
+    });
+
+    it("touches nothing and says so while the gap is a possible zone offset", async () => {
+      const moved = { ...program, startedAt: "Thu Dec 24 03:36:13 2026 UTC", localStartedAt: "Thu Dec 24 12:36:13 2026" };
+      for (const command of ["status", "stop", "start", "open", "update", "uninstall"]) {
+        const { io, signaled } = older(moved);
+        expect(await run([command], io), command).toBe(command === "status" ? 0 : 1);
+        expect(io.out + io.err, command).toMatch(/may still be running/);
+        expect(io.out + io.err, command).toMatch(/process 9 /);
+        expect(io.out + io.err, command).toMatch(/Fix: change the time zone back.*wavesmith stop\nIf you can't, restart/);
+        expect(signaled, command).toEqual([]);
+        expect(io.removed, command).toEqual([]);
+        expect(io.execs, command).toEqual([]);
+        expect(io.spawned, command).toBe(0);
+      }
+    });
+
+    it("clears the file and signals nothing when the gap is an impossible zone offset", async () => {
+      const starts = [
+        "Thu Dec 31 03:36:13 2026 UTC", // A week later, on the same second.
+        "Thu Dec 24 03:36:14 2026 UTC", // One second away from New York.
+        "Thu Dec 24 10:51:13 2026 UTC", // Behind UTC by 12:15.
+        "Wed Dec 23 08:21:13 2026 UTC", // Ahead of UTC by 14:15.
+        "1798688173.000042", // The week-later start, as sysctl reports it.
+      ];
+      for (const startedAt of starts) {
+        for (const command of ["stop", "start"]) {
+          const { io, signaled } = older({ ...program, startedAt, localStartedAt: "Wed Dec 30 22:36:13 2026" });
+          expect(await run([command, ...(command === "start" ? ["--no-open"] : [])], io), startedAt).toBe(0);
+          expect(io.out + io.err, startedAt).not.toMatch(/may still be running/);
+          expect(io.removed, startedAt).toContain(`${io.stateDir}/wavesmith.pid`);
+          expect(signaled, startedAt).toEqual([]);
+        }
+      }
+    });
+
+    it("refuses at both ends of the possible zone offset range, and for a padded day", () => {
+      const unproven = (expectedStartedAt: string, startedAt: string) =>
+        isUnprovenLocalStart({ expectedStartedAt, marker: SUPERVISOR_MARKER, actual: { ...program, startedAt } });
+      expect(unproven(local, "Thu Dec 24 10:36:13 2026 UTC")).toBe(true);
+      expect(unproven(local, "Wed Dec 23 08:36:13 2026 UTC")).toBe(true);
+      expect(unproven(local, "Wed Dec 23 16:51:13 2026 UTC")).toBe(true);
+      expect(unproven("Thu Dec  3 09:00:00 2026", "Thu Dec  3 14:00:00 2026 UTC")).toBe(true);
+      expect(unproven("Thu Dec  3 09:00:00 2026", "Thu Dec  3 14:00:01 2026 UTC")).toBe(false);
+    });
+
+    it("clears the file when the pid now belongs to another program", async () => {
+      const { io, signaled } = older({ command: "sleep 60", executable: "/bin/sleep", startedAt: "Thu Dec 24 09:00:00 2026 UTC" });
+      expect(await run(["stop"], io)).toBe(0);
+      expect(io.out).toMatch(/not running/);
+      expect(io.removed).toContain(`${io.stateDir}/wavesmith.pid`);
+      expect(signaled).toEqual([]);
+    });
+  });
+
+  it("recognizes and stops a real supervisor process", async () => {
+    const supervisor = await spawnStandIn("cli/main.ts", ["__supervise"]);
+    const pid = supervisor.pid;
+    try {
+      const io = fakeIo();
+      io.written[`${io.stateDir}/wavesmith.pid`] = serializePid({
+        supervisorPid: pid,
+        enginePid: null,
+        appPid: null,
+        port: 3000,
+        startedAt: readProcessIdentity(pid)?.startedAt ?? "",
+        engineStartedAt: null,
+        appStartedAt: null,
+      });
+      io.processIdentity = (asked) => readProcessIdentity(asked);
+      expect(await run(["status"], io)).toBe(0);
+      expect(io.out).toMatch(/Wavesmith is running/);
+      const signaled: number[] = [];
+      io.signal = (target, signal) => {
+        signaled.push(target);
+        process.kill(target, signal);
+      };
+      expect(await run(["stop"], io)).toBe(0);
+      expect(signaled).toEqual([pid]);
+      expect(io.out).toMatch(/Wavesmith stopped/);
+      await supervisor.exited;
+    } finally {
+      supervisor.cleanup();
+    }
   });
 
   it("does not treat a renamed argv string as Wavesmith", () => {
@@ -507,9 +723,16 @@ describe("process identity", () => {
       detached: true,
       stdio: "ignore",
     });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    const identity = readProcessIdentity(child.pid as number);
-    expect(identity).not.toBeNull();
+    // bash replaces itself with sleep a moment after it starts.
+    const identity = await vi.waitFor(
+      () => {
+        const found = readProcessIdentity(child.pid as number);
+        expect(found?.executable).toMatch(/\/(sleep|coreutils|busybox)$/);
+        return found;
+      },
+      { timeout: 3_000, interval: 50 },
+    );
+    expect(identity?.command).toContain(SUPERVISOR_MARKER);
     expect(
       isOurProcess({
         expectedStartedAt: identity?.startedAt ?? "",
@@ -785,7 +1008,7 @@ describe("uninstall leftovers", () => {
   });
 
   it("refuses to delete /, home, an ancestor, a symlink to home, or a .. path", async () => {
-    const ancestor = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-home-"));
+    const ancestor = realTempDir("wavesmith-home-");
     const home = path.join(ancestor, "ada");
     const root = path.join(home, "Wavesmith");
     fs.mkdirSync(root, { recursive: true });
@@ -877,6 +1100,14 @@ describe("uninstall leftovers", () => {
       expect(isDeniedSystemPath(`/${name}`, []), name).toBe(true);
     }
 
+    // A Mac has a real /opt/homebrew, so what matters is that the real disk is the same afterwards.
+    const realDisk = () =>
+      [...SYSTEM_DIR_NAMES, "usr/local", "opt/homebrew"].map((name) => [
+        name,
+        fs.existsSync(`/${name}`),
+        fs.existsSync(`/${name}/setup-progress.json`),
+      ]);
+    const before = realDisk();
     const fakeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-fakeroot-"));
     const home = "/Users/ada";
     const install = "/Users/ada/Wavesmith";
@@ -942,9 +1173,69 @@ describe("uninstall leftovers", () => {
       expect(classifyDelete(named, { ...ctx, env: { DATA_DIR: named } }).ok).toBe(true);
       expect(classifyDelete(install, ctx).ok).toBe(false);
       expect(fs.existsSync("/usr/local/setup-progress.json")).toBe(false);
-      expect(fs.existsSync("/opt/homebrew")).toBe(false);
+      expect(fs.existsSync("/opt/homebrew/setup-progress.json")).toBe(false);
+      expect(realDisk()).toEqual(before);
     } finally {
       fs.rmSync(fakeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("guards a home reached through a symlink the same way", async () => {
+    const base = realTempDir("wavesmith-alias-");
+    fs.mkdirSync(path.join(base, "real", "ada", "Wavesmith", "scripts"), { recursive: true });
+    fs.symlinkSync(path.join(base, "real"), path.join(base, "alias"));
+    const realHome = path.join(base, "real", "ada");
+    const home = path.join(base, "alias", "ada");
+    const root = path.join(home, "Wavesmith");
+    const songs = path.join(home, "wavesmith-songs");
+    fs.mkdirSync(songs);
+    fs.writeFileSync(path.join(songs, "setup-progress.json"), installerProgress());
+    const launcher = path.join(home, ".local", "bin", "wavesmith");
+    fs.mkdirSync(path.dirname(launcher), { recursive: true });
+    fs.symlinkSync(path.join(root, "scripts"), launcher);
+    const uninstall = async (dataDir: string) => {
+      const io = fakeIo();
+      io.home = home;
+      io.root = root;
+      io.stateDir = path.join(home, "Library", "Application Support", "Wavesmith");
+      io.env = { ...io.env, DATA_DIR: dataDir };
+      return { code: await run(["uninstall", "--delete-data"], io), removed: io.removed };
+    };
+    try {
+      for (const spelling of [home, realHome]) {
+        const refused = [spelling, path.dirname(spelling), path.join(spelling, "Wavesmith")];
+        for (const dir of refused) {
+          const result = await uninstall(dir);
+          expect(result.code, dir).toBe(1);
+          for (const file of result.removed) expect(refused.map((item) => fs.realpathSync(item))).not.toContain(file);
+        }
+      }
+      const kept = await uninstall(songs);
+      expect(kept.code).toBe(0);
+      expect(kept.removed).toContain(path.join(realHome, "wavesmith-songs"));
+      expect(kept.removed).toContain(launcher);
+      const stranger = path.join(home, "stranger");
+      fs.symlinkSync(songs, stranger);
+      expect(classifyDelete(stranger, { home, root, env: {} }).ok).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses the checkout when its name is typed in another case", () => {
+    const home = realTempDir("wavesmith-case-");
+    const root = path.join(home, "Wavesmith");
+    const typed = path.join(home, "wavesmith");
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, "setup-progress.json"), installerProgress());
+    try {
+      // On a disk that ignores case this is the checkout. Elsewhere it does not exist and has no marker.
+      expect(classifyDelete(typed, { home, root, env: { DATA_DIR: typed } }).ok).toBe(false);
+      if (fs.existsSync(typed)) {
+        expect(classifyDelete(typed, { home, root, env: { DATA_DIR: typed } }).message).toMatch(/That is the Wavesmith folder/);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -982,7 +1273,7 @@ describe("uninstall leftovers", () => {
   });
 
   it("refuses a forged marker on standard home folders", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-home-"));
+    const home = realTempDir("wavesmith-home-");
     const root = path.join(home, "Wavesmith");
     fs.mkdirSync(root);
     const folders = [
@@ -1072,7 +1363,7 @@ describe("uninstall leftovers", () => {
   });
 
   it("unlinks a known Wavesmith symlink and leaves the target", () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-link-"));
+    const home = realTempDir("wavesmith-link-");
     const root = path.join(home, "Wavesmith");
     const secrets = path.join(home, ".ssh");
     const realState = path.join(home, "real-state");

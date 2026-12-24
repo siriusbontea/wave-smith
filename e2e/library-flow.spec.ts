@@ -2,11 +2,12 @@
  * e2e/library-flow.spec.ts — M4 gate: library → play via global mini-player.
  */
 import { expect, test } from "@playwright/test";
-import { dismissTourIfPresent } from "./helpers";
+import { clearFinishedJobs, dismissTourIfPresent } from "./helpers";
 
 test("library play: forge → library card → mini-player plays", async ({ page }) => {
   await page.goto("/");
   await dismissTourIfPresent(page);
+  await clearFinishedJobs(page);
   await page.getByTestId("preset").first().click();
   await page.getByTestId("forge").click();
   await expect(page.getByTestId("job-succeeded")).toBeVisible({ timeout: 15_000 });
@@ -25,6 +26,7 @@ test("library play: forge → library card → mini-player plays", async ({ page
 test("song view opens with waveform and metadata", async ({ page }) => {
   await page.goto("/");
   await dismissTourIfPresent(page);
+  await clearFinishedJobs(page);
   await page.getByTestId("prompt-input").fill("library e2e song");
   await page.getByTestId("forge").click();
   await expect(page.getByTestId("job-succeeded")).toBeVisible({ timeout: 15_000 });

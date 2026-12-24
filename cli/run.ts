@@ -9,7 +9,7 @@ import path from "node:path";
 import { parseArgs, type Flags } from "./args.ts";
 import { doctorChecks, doctorFailed, formatDoctor, type DoctorInput } from "./doctor.ts";
 import { inspectGrokBuild } from "./grok-build.ts";
-import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, isOurProcess } from "./identity.ts";
+import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, isOurProcess, isUnprovenLocalStart } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { renderLaunchAgent } from "./launchd.ts";
 import { decideStart, parsePid, portFrom, type PidRecord } from "./pid.ts";
@@ -96,6 +96,40 @@ function ownedProcesses(io: CliIo, record: PidRecord | null): OwnedProcess[] {
   return out;
 }
 
+/** Recorded pids that look like Wavesmith but whose zoneless start time can no longer be checked. */
+function unprovenPids(io: CliIo, record: PidRecord | null): number[] {
+  if (!record) return [];
+  const rows: [number | null, string | null, string][] = [
+    [record.supervisorPid, record.startedAt, SUPERVISOR_MARKER],
+    [record.enginePid, record.engineStartedAt, ENGINE_MARKER],
+    [record.appPid, record.appStartedAt, APP_MARKER],
+  ];
+  const pids: number[] = [];
+  for (const [pid, expectedStartedAt, marker] of rows) {
+    if (!pid || !expectedStartedAt) continue;
+    if (isUnprovenLocalStart({ expectedStartedAt, marker, actual: io.processIdentity(pid) })) pids.push(pid);
+  }
+  return pids;
+}
+
+function unprovenMessage(pids: readonly number[]): string {
+  return (
+    "Wavesmith may still be running.\n" +
+    "It was started by an older version, and this computer's time zone has changed since. " +
+    `Wavesmith can't be sure process ${pids.join(", ")} is its own, so nothing was stopped or removed.\n` +
+    "Fix: change the time zone back to what it was, then run: wavesmith stop\n" +
+    "If you can't, restart this computer, then run: wavesmith start\n"
+  );
+}
+
+/** True when the command has to end here, because an older copy may still be running. */
+function blockedByUnproven(io: CliIo): boolean {
+  const pids = unprovenPids(io, parsePid(io.readText(pidPath(io))));
+  if (pids.length === 0) return false;
+  io.stderr(unprovenMessage(pids));
+  return true;
+}
+
 function setupRunning(raw: string | null): boolean {
   if (!raw) return false;
   try {
@@ -112,6 +146,7 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
     return 1;
   }
   try {
+    if (blockedByUnproven(io)) return 1;
     const port = portFrom(io.env);
     const record = parsePid(io.readText(pidPath(io)));
     const ours = supervisorMatches(io, record);
@@ -175,6 +210,7 @@ function stop(io: CliIo): number {
   const record = parsePid(io.readText(pidPath(io)));
   const targets = ownedProcesses(io, record);
   if (targets.length === 0) {
+    if (blockedByUnproven(io)) return 1;
     io.remove(pidPath(io));
     io.stdout("Wavesmith is not running.\n");
     return 0;
@@ -199,6 +235,11 @@ function status(io: CliIo): number {
   const record = parsePid(io.readText(pidPath(io)));
   const running = supervisorMatches(io, record);
   if (!running) {
+    const unproven = unprovenPids(io, record);
+    if (unproven.length > 0) {
+      io.stdout(unprovenMessage(unproven));
+      return 0;
+    }
     io.stdout("Wavesmith is not running.\nStart it with: wavesmith start\n");
     return 0;
   }
@@ -217,6 +258,7 @@ function open(io: CliIo): number {
   const record = parsePid(io.readText(pidPath(io)));
   const port = record?.port ?? portFrom(io.env);
   if (!supervisorMatches(io, record)) {
+    if (blockedByUnproven(io)) return 1;
     io.stderr("Wavesmith is not running.\nFix: wavesmith start\n");
     return 1;
   }
@@ -226,6 +268,7 @@ function open(io: CliIo): number {
 }
 
 async function update(io: CliIo): Promise<number> {
+  if (blockedByUnproven(io)) return 1;
   const wasRunning = supervisorMatches(io, parsePid(io.readText(pidPath(io))));
   if (wasRunning) {
     io.stdout("Stopping Wavesmith before the update. Your songs, data/, and .env stay where they are.\n");
@@ -311,7 +354,8 @@ function uninstall(io: CliIo, flags: Flags): number {
     io.stderr("Refusing to uninstall. The Wavesmith folder is your home folder, or it contains your home.\n");
     return 1;
   }
-  stop(io);
+  // Removing the state folder would lose the only record of a copy that may still be running.
+  if (stop(io) !== 0) return 1;
   const plistPath = `${io.home}/Library/LaunchAgents/com.wavesmith.login.plist`;
   if (io.platform === "darwin") {
     io.exec("launchctl", ["bootout", `gui/${io.uid}`, plistPath]);

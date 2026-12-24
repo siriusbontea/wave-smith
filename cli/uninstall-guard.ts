@@ -29,8 +29,13 @@ export interface DeleteIO {
   readFileSync(target: string, encoding: "utf8"): string;
 }
 
+/**
+ * The native realpath also returns the name as it is stored on disk. A Mac disk
+ * usually ignores case, so ~/wavesmith and ~/Wavesmith are one folder. The plain
+ * version keeps the typed spelling, and the comparisons below would see two.
+ */
 const hostDeleteIO: DeleteIO = {
-  realpathSync: (target) => fs.realpathSync(target),
+  realpathSync: (target) => fs.realpathSync.native(target),
   lstatSync: (target) => fs.lstatSync(target),
   statSync: (target) => fs.statSync(target),
   readFileSync: (target, encoding) => fs.readFileSync(target, encoding),
@@ -337,8 +342,11 @@ export function classifyDelete(
     const root = resolveForDelete(input.root, io);
     const lexical = path.resolve(target.trim());
     const stays = `Unlinking ${target}. It points at ${pointed}, which stays.`;
-    if (isKnownLeaf(lexical, home, input.env) || customLinkMayUnlink(lexical, home, root, input.env, io)) {
-      return { ok: true, unlinkOnly: true, message: stays };
+    // The link itself is not resolved, so it may be spelled under home as given or under home's real path.
+    for (const base of new Set([home, path.resolve(input.home)])) {
+      if (isKnownLeaf(lexical, base, input.env) || customLinkMayUnlink(lexical, base, root, input.env, io)) {
+        return { ok: true, unlinkOnly: true, message: stays };
+      }
     }
     return {
       ok: false,

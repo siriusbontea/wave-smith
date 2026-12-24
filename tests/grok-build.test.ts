@@ -57,6 +57,16 @@ afterEach(() => {
   setLyricsPolicy("standard");
 });
 
+function collectErrors(errors: unknown[], check: (dir: string) => void): (dir: string) => void {
+  return (dir) => {
+    try {
+      check(dir);
+    } catch (err) {
+      errors.push(err);
+    }
+  };
+}
+
 function safetyArgs(argv: readonly string[]): void {
   expect(argv).toContain("--no-auto-update");
   expect(argv).toContain("--output-format");
@@ -106,6 +116,8 @@ describe("Grok Build CLI", () => {
     const readFile = vi.spyOn(fs, "readFile");
     const readFilePromise = vi.spyOn(fs.promises, "readFile");
     let scratch = "";
+    // runGrokBuild ignores a hook that throws, so a failed check is kept and raised below.
+    const hookErrors: unknown[] = [];
     try {
       const output = await runGrokBuild({
         prompt: "UNIQUE-PROMPT-NEEDLE about rain",
@@ -114,7 +126,7 @@ describe("Grok Build CLI", () => {
         home,
         configuredPath: fixture,
         hooks: {
-          afterRun(dir) {
+          afterRun: collectErrors(hookErrors, (dir) => {
             scratch = dir;
             const stat = fs.statSync(dir);
             expect(stat.mode & 0o777).toBe(0o700);
@@ -130,18 +142,21 @@ describe("Grok Build CLI", () => {
             expect(record.argv).toContain("SYSTEM-NEEDLE");
             expect(record.argv.join("\n")).not.toContain("UNIQUE-PROMPT-NEEDLE");
             expect(fs.readFileSync(path.join(dir, "prompt.txt"), "utf8")).toContain("UNIQUE-PROMPT-NEEDLE");
-            expect(record.cwd).toBe(dir);
+            expect(record.cwd).toBe(fs.realpathSync(dir));
             expect(record.argv[record.argv.indexOf("--cwd") + 1]).toBe(dir);
             expect(record.env.XAI_API_KEY).toBeUndefined();
             expect(record.env.HOME).toBe(home);
             expect(record.env.LANG).toBeTruthy();
-            expect(Object.keys(record.env).filter((key) => !["PATH", "HOME", "LANG"].includes(key))).toEqual([]);
+            // macOS adds __CF_USER_TEXT_ENCODING to every process. Wavesmith does not pass it.
+            const allowed = ["PATH", "HOME", "LANG", ...(process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : [])];
+            expect(Object.keys(record.env).filter((key) => !allowed.includes(key))).toEqual([]);
             expect(record.parent).toMatch(/node/);
             expect(record.parent).not.toMatch(/\b(sh|bash|zsh)\b/);
             expect(fs.readdirSync(dir).some((name) => name.includes("auth"))).toBe(false);
-          },
+          }),
         },
       });
+      if (hookErrors.length > 0) throw hookErrors[0];
       expect(output.text).toContain("[verse]");
       expect(output.stopReason).toBe("end_turn");
       expect(output.inputTokens).toBe(14000);
