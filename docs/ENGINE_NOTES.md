@@ -32,6 +32,14 @@
 - No download-progress endpoint exists. During warm-up the only signal is elapsed time (our UI shows indeterminate state + elapsed, per spec §9.1).
 - If LM init fails once, it is **never retried** (`_llm_init_error` sticks): LM features silently degrade until `POST /v1/reinitialize` or restart. Our health check surfaces `llm_initialized` separately.
 
+### 2a. Choosing the planning model from the app (verified 2026-12-22, same pin, re-installed from scratch)
+
+- The `lm_model_path` sent to `/v1/init` now comes from the app's own setting (`engineLmModel`, default `ENGINE_INIT_LM_MODEL` = 1.7B). **Verified live:** with the setting at `acestep-5Hz-lm-0.6B`, a fresh engine loaded 0.6B (`loaded_lm_model` in `/health`), although it had been started with `ACESTEP_LM_MODEL_PATH=…1.7B` — the request wins over the environment.
+- The choice applies at warm-up only: the app warms up when the models are not loaded, so a change takes effect the next time Wavesmith starts. The app says so; it does not re-initialise a running engine.
+- **Adding a planning model:** `uv run acestep-download --model <name> --skip-main` in the engine folder fetches just that model into `checkpoints/<name>/`. **Verified live** for `acestep-5Hz-lm-0.6B` (1.4 GB) through the app's setup screen; the 4B model was not downloaded. There is no progress endpoint, so the app reports bytes on disk against the listed size.
+- **What the engine makes of the hardware** is not exposed over REST. The app asks the engine's own code, in the engine's environment (about 3 s, cached): `get_gpu_config()` and `get_recommended_lm_model()` from `acestep.gpu_config`. On this Mac it reports **24.96 GB, tier `unlimited`, recommended 4B** — it reads `torch.mps.recommended_max_memory()`, not the 75 %-of-memory fallback (which gives 24.0 GB and one tier lower). Before the engine is installed the app can only estimate, and labels the recommendation as an estimate.
+- **Upstream moved:** `github.com/ace-step/ACE-Step-1.5` now redirects to `github.com/ACE-Music/ACE-Step-1.5`. The pinned tag and commit are unchanged and still clone through the old address.
+
 ## 3. Core REST contract (the subset Wavesmith uses)
 
 Envelope on success: `{data, code: 200, error: null, timestamp: <ms>, extra: null}`. Transport errors are FastAPI `{detail}` with real HTTP codes (400/401/415/429/503/504); **some business errors return HTTP 200 with envelope `code: 400|500`** (`/v1/init`, `/format_input`, `/v1/create_sample`) — the client must check both.

@@ -24,9 +24,13 @@ Cursor enforces this via `.cursor/rules/authorship.mdc` (always on).
 
 ## What Wavesmith is
 
-Local-first AI music studio (Suno-style): describe a song → forge full tracks with vocals → library → stems. **100% on the user's machine** — no accounts, cloud APIs, or telemetry. **GPL-3.0-or-later.**
+Local-first AI music studio (Suno-style): describe a song → forge full tracks with vocals → library → stems. **Local by default and fully usable offline** — no accounts, no telemetry. **GPL-3.0-or-later.**
 
-**Verified platform:** macOS Apple Silicon. Linux/CUDA: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md) (documented only, not tested).
+**Audience:** creative people, not engineers. Everything a person reads in the app — labels, hints, errors — is plain language: say what happened and what to do next, never a command line or a stack trace. Technical detail belongs in the README and `docs/`.
+
+**Optional outside services** (off until the person turns them on in Settings, always their own account): lyric writers through the Grok CLI or an API key, and hosted music engines (ElevenLabs Music, Google Lyria — experimental, never run live). The app states what each one sends and whose content rules apply. Facts and sources: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+
+**Verified platform:** macOS Apple Silicon. On Linux the app and installer are verified in a container; the music engine on NVIDIA hardware is not tested ([docs/LINUX_CUDA.md](docs/LINUX_CUDA.md)).
 
 ### Current state
 
@@ -49,8 +53,9 @@ MOCK_ENGINE=1 pnpm test:e2e      # Playwright smoke
 Browser → Wavesmith (Next.js @ :3000) → ACE-Step REST API (@ :8001)
               ├── SQLite (library, jobs, settings)
               ├── ./data/audio
-              ├── Demucs CLI (stems)
-              └── Ollama (optional lyrics LLM)
+              ├── Demucs CLI (stems) · Basic Pitch CLI (MIDI)
+              ├── lyric writer: Ollama (default) | Grok CLI | API key | off
+              └── optional hosted music engine in place of ACE-Step
 ```
 
 ### Processes
@@ -69,12 +74,17 @@ Browser → Wavesmith (Next.js @ :3000) → ACE-Step REST API (@ :8001)
 4. **Audio Range support** — `app/api/audio/[...path]/route.ts` must return **206** for seeks; validate paths against traversal.
 5. **Stems via Demucs** — `htdemucs` CLI, not engine Extract (turbo variant loaded; `base` needed for engine stems).
 6. **Lyrics passthrough** — no app-side censorship; user lyrics go to the engine unmodified.
-7. **Test seam** — `MOCK_ENGINE=1` → `MockEngineClient`; tests must never require GPU or ACE-Step running.
+7. **Test seam** — `MOCK_ENGINE=1` → `MockEngineClient`; tests must never require GPU, ACE-Step, the network, or anyone's account. In this mode the app also refuses to start model downloads.
+8. **This computer only** — bind `127.0.0.1`; `proxy.ts` (`lib/security/local-only.ts`) rejects requests whose Host is not this machine and API calls from other websites. Do not loosen it.
+9. **Local stays the default** — nothing leaves the computer unless the person chose an outside service. Never ship a key, proxy a request, or add a required cloud dependency. Keys live in `DATA_DIR/secrets.json` (0600) and are never returned by the API.
+10. **Grok CLI safety** — run it in an empty folder with a restricted tool list; never pass `--always-approve`; never read or copy its login file; delete its transcript after each run (`lib/writer/grok-cli.ts`).
 
 ### Engine & lyrics seams
 
-- `lib/engine/` — `EngineClient` + `AceStepClient` + `MockEngineClient`
-- `lib/lyrics/` — `LyricsClient` + `OllamaLyricsClient` + `MockLyricsClient`
+- `lib/engine/` — `EngineClient` + `AceStepClient` + `MockEngineClient`; hosted engines (`elevenlabs.ts`, `lyria.ts`) extend `CloudEngine` (`cloud.ts`)
+- `lib/writer/` — `TextWriter`: one "send a prompt, get text" interface over Ollama, the Grok CLI and OpenAI-compatible services
+- `lib/lyrics/` — `LyricsClient`: the lyric tasks (write, polish a description, suggest titles) built on a `TextWriter`; `MockLyricsClient` for tests
+- `lib/providers/catalog.ts` — every writer and engine choice described once (what it sends, whose rules apply); the UI reads this, so wording stays consistent
 
 Stub failing externals behind these interfaces; log in [docs/ESCAPE_HATCHES.md](docs/ESCAPE_HATCHES.md).
 
@@ -86,8 +96,14 @@ Stub failing externals behind these interfaces; log in [docs/ESCAPE_HATCHES.md](
 app/                 # pages + api/ route handlers
 components/          # UI (shadcn); create/, library/, settings/
 lib/
-  engine/            # EngineClient adapters
-  lyrics/            # LyricsClient adapters
+  engine/            # EngineClient adapters (local + optional hosted)
+  writer/            # TextWriter adapters (Ollama, Grok CLI, API key)
+  lyrics/            # lyric tasks on top of a writer
+  providers/         # catalogue of writer/engine choices
+  settings/          # app settings + saved keys (secrets.json)
+  setup/             # hardware scan, model recommendation, downloads
+  security/          # this-computer-only request guard
+  theme/             # looks, fonts
   queue/             # in-process job worker
   songs/             # library queries
   audio/             # player store, ffmpeg, demucs, zip
@@ -95,9 +111,13 @@ lib/
   db/                # drizzle client
   client/            # browser fetch helpers (api.ts)
 db/                  # schema + migrations
-scripts/             # setup.sh, dev.sh, start.sh, smoke.sh
-docs/                # ENGINE_NOTES, DECISIONS, ESCAPE_HATCHES, LINUX_CUDA
-public/              # demo-clip.mp3 (mock engine audio)
+scripts/             # env.sh (shared), setup.sh, dev.sh, start.sh, smoke.sh,
+                     # guide-shots.mjs, build-mac-app.sh
+bin/wavesmith        # the command people run (start | update | setup | where)
+install.sh           # one-line installer (macOS + Linux)
+macos/Wavesmith/     # Wavesmith.app: a native window around the installed copy
+docs/                # ENGINE_NOTES, DECISIONS, ESCAPE_HATCHES, LINUX_CUDA, PROVIDERS
+public/              # demo-clip.mp3 (mock engine audio); guide/ (screenshots)
 data/                # runtime DB + audio [gitignored]
 engine/              # ACE-Step clone [gitignored]
 .cursor/rules/       # Cursor-specific rules (authorship, etc.)
@@ -109,9 +129,12 @@ engine/              # ACE-Step clone [gitignored]
 
 | Command | Purpose |
 |---------|---------|
-| `./scripts/setup.sh` | First-time / idempotent setup (engine clone, ~10 GB weights, demucs, pnpm, migrate) |
+| `./install.sh` | What end users run: fetches missing tools, then `setup.sh`, the `wavesmith` command and (macOS) the app |
+| `./scripts/setup.sh` | First-time / idempotent setup (engine clone, ~10 GB weights, demucs, pnpm, migrate, build). `--no-engine`, `--no-audio-tools` |
 | `./scripts/dev.sh` | **Daily dev** — engine + `next dev`; open **http://127.0.0.1:3000** |
-| `./scripts/start.sh` | Production build + start |
+| `./scripts/start.sh` | Start the built app + engine (rebuilds only after the code changed) — what `wavesmith` runs |
+| `./scripts/build-mac-app.sh` | Build `Wavesmith.app` (ad hoc signed; `CODESIGN_IDENTITY` / `NOTARY_PROFILE` to distribute) |
+| `pnpm guide:shots` | Re-take the pictures in the in-app guide (`public/guide/`) — run it after changing a screen the guide shows |
 | `./scripts/smoke.sh` | E2E vs real engine |
 | `pnpm build` | Production build; must be clean |
 | `pnpm typecheck` | Strict `tsc` |
@@ -127,6 +150,7 @@ engine/              # ACE-Step clone [gitignored]
 - **TypeScript strict**, no `any`
 - **Zod** every route handler input (`.strict()` schemas)
 - **Header comment** on non-trivial modules: role + data flow; inline comments explain *why*
+- **Engine paths** → build them with `enginePath()` (`lib/setup/hardware.ts`), and mark run-time directory reads with `/*turbopackIgnore: true*/`. A path the bundler cannot resolve makes it scan the project, and with the engine installed that crashes the build — which a build without an `engine/` folder will not show you
 - **Judgment calls** → one line in [docs/DECISIONS.md](docs/DECISIONS.md)
 - **README numbers** → measured on this machine only (see `docs/ENGINE_NOTES.md` §9)
 - **Commits** → conventional messages; only when the user asks (unless their rules say otherwise)
@@ -148,7 +172,8 @@ engine/              # ACE-Step clone [gitignored]
 
 ## What agents should not do
 
-- Add a second audio engine, Redis, separate backend service, or cloud dependencies
+- Add a second audio player, Redis, a separate backend service, or a *required* cloud dependency (optional services go behind the existing seams and the catalogue)
+- Put engineer wording in the app: commands, file paths, raw error text, internal names
 - Commit `.env`, `data/`, `engine/`, or model weights
 - Use Gradio or engine Python APIs directly from the app
 - Censor user-supplied lyrics in app code
@@ -176,5 +201,6 @@ engine/              # ACE-Step clone [gitignored]
 |-----|----------------|
 | [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md) | Any engine client or generate/queue change |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Before reversing a prior judgment |
+| [docs/PROVIDERS.md](docs/PROVIDERS.md) | Any change to an outside service: what was verified, what was not, and the sources |
 | [docs/ESCAPE_HATCHES.md](docs/ESCAPE_HATCHES.md) | When stubbing incomplete work |
 | [wavesmith-claude-code-spec.md](wavesmith-claude-code-spec.md) | Scope questions, cut order, post-MVP |

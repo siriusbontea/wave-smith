@@ -1,36 +1,66 @@
-# Linux / CUDA — UNTESTED
+# Linux / CUDA — the engine is UNTESTED
 
-> **This document was not built or verified on Linux.** It exists so contributors on NVIDIA hardware can attempt a manual setup. Do not present these steps as tested.
+> **The music engine has not been run on Linux or on NVIDIA hardware.** What
+> has been verified on Linux is listed below. Do not present the rest as tested.
 
-## Overview
+## What has been verified
 
-Wavesmith targets macOS + Apple Silicon. On Linux you would need:
+In a clean Ubuntu 24.04 container (arm64, no GPU), 2026-12-22:
 
-1. **ACE-Step 1.5** — clone to `engine/ACE-Step-1.5`, checkout pin in `docs/ENGINE_NOTES.md`, run via the engine's CUDA launch path (see upstream README; not the macOS MLX path).
-2. **Node 22+** and **pnpm** — `pnpm install`, `pnpm build`, bind the app to `127.0.0.1` only.
-3. **Python 3.12 + uv** — engine deps and Demucs (`uv tool install` per `scripts/setup.sh`).
-4. **ffmpeg** — system package.
-5. **NVIDIA drivers + CUDA** — required for reasonable generation latency; CPU-only is not documented here.
+- `install.sh --demo` from a bare system: it stops with a clear message when
+  `curl` or `git` is missing, fetches its own Node 22 (checked against the
+  SHA-256 that nodejs.org publishes) and pnpm, installs the app, builds it, and
+  adds the `wavesmith` command;
+- `wavesmith` starts the app, the health check answers, the guide page loads,
+  and a song is made in demo mode;
+- running the installer a second time is safe.
 
-## Engine
+That covers the app, the installer and the scripts. It does **not** cover the
+engine, stem separation or MIDI export on Linux.
 
-- Use the upstream CUDA inference entrypoints documented in ACE-Step 1.5 — **not** `acestep-api` with `ACESTEP_LM_BACKEND=mlx`.
-- Pre-download weights with `acestep-download` inside the engine directory.
-- Record any API differences in `docs/DECISIONS.md` if you get it working.
+## What the installer does on Linux for the engine (not run)
+
+`scripts/setup.sh` follows the same steps as on macOS: clone ACE-Step 1.5 at
+the pinned tag (`docs/ENGINE_NOTES.md`), `uv sync`, download the model files
+with `acestep-download`, and start it with `uv run acestep-api --host 127.0.0.1
+--port 8001`. The Apple-only setting (`ACESTEP_LM_BACKEND=mlx`) is applied only
+on Apple Silicon; elsewhere the engine chooses its own backend for the hardware
+it finds. The engine's `pyproject.toml` lists Linux x86_64 and aarch64 with
+CUDA builds of PyTorch.
+
+Unknowns, because no NVIDIA machine was available:
+
+- whether `uv sync` resolves cleanly against your driver and CUDA versions;
+- generation speed and memory use — there are no Linux numbers in this repo;
+- the setup screen's graphics-memory reading: before the engine is installed
+  it asks `nvidia-smi` (unit-tested against hand-written sample lines only);
+  afterwards it asks the engine's own hardware check, which is verified on
+  Apple Silicon and has never run on a real NVIDIA card.
+
+## You need
+
+- NVIDIA drivers and CUDA for usable speed; CPU-only is not documented here;
+- `ffmpeg` from your package manager (the installer tells you the command; it
+  never uses `sudo` itself);
+- about 20 GB free.
+
+## Try it
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/siriusbontea/wave-smith/main/install.sh | bash
+wavesmith
+```
+
+To look around first without the engine, add `-s -- --demo` after `bash`.
 
 ## GPU in Docker
 
-Upstream may ship Docker assets. On Linux, `nvidia-container-toolkit` is typically required for GPU passthrough. **No docker-compose is provided in this repo** — the macOS build agent cannot verify GPU containers.
-
-## App
-
-```bash
-cp .env.example .env
-# ENGINE_URL=http://127.0.0.1:8001
-./scripts/setup.sh   # may need manual fixes on Linux
-./scripts/dev.sh
-```
+No docker-compose is provided in this repo; GPU containers could not be
+verified. Upstream ships its own Docker assets, and `nvidia-container-toolkit`
+is typically required for GPU passthrough.
 
 ## When it works
 
-If you succeed, please open a PR with measured generation times and exact versions — marketing numbers are not accepted in the README.
+Please open a PR with measured generation times and exact versions, and record
+any engine differences in `docs/DECISIONS.md`. Marketing numbers are not
+accepted in the README.
