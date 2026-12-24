@@ -1,23 +1,24 @@
 /**
- * lib/lyrics/index.ts — LyricsClient factory: Ollama for real use, mock when
- * MOCK_ENGINE=1 (tests/demo mode get deterministic lyrics with no Ollama).
+ * lib/lyrics/index.ts — SongWriter factory: the writer chosen in Settings for
+ * real use, the mock when MOCK_ENGINE=1 (tests and demo mode get deterministic
+ * lyrics with no model and no network, whatever Settings says).
  */
 import { env } from "@/lib/env";
+import { buildWriter } from "@/lib/writer";
 import { MockLyricsClient } from "./mock";
-import { OllamaLyricsClient } from "./ollama";
-import type { LyricsClient } from "./types";
+import { WriterSongWriter } from "./tasks";
+import type { SongWriter } from "./types";
 
 const globalForLyrics = globalThis as unknown as {
-  __wavesmithLyrics?: LyricsClient;
+  __wavesmithLyricsMock?: SongWriter;
 };
 
-export function getLyricsClient(): LyricsClient {
-  if (!globalForLyrics.__wavesmithLyrics) {
-    globalForLyrics.__wavesmithLyrics = env.MOCK_ENGINE
-      ? new MockLyricsClient()
-      : new OllamaLyricsClient();
+export function getLyricsClient(): SongWriter {
+  if (env.MOCK_ENGINE) {
+    globalForLyrics.__wavesmithLyricsMock ??= new MockLyricsClient();
+    return globalForLyrics.__wavesmithLyricsMock;
   }
-  return globalForLyrics.__wavesmithLyrics;
+  return new WriterSongWriter(buildWriter());
 }
 
 export * from "./types";

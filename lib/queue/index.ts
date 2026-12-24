@@ -73,7 +73,9 @@ export interface QueueOptions {
 }
 
 export class Queue {
-  private engine: EngineClient;
+  /** A fixed engine (tests). Normally unset: each job asks for the engine
+   *  chosen in Settings at the moment it starts. */
+  private fixedEngine: EngineClient | null;
   private pollMs: number;
   private timeoutMs: number;
   private working = false;
@@ -81,7 +83,7 @@ export class Queue {
   readonly stages = new Map<string, string>();
 
   constructor(opts: QueueOptions = {}) {
-    this.engine = opts.engine ?? getEngineClient();
+    this.fixedEngine = opts.engine ?? null;
     this.pollMs = opts.pollMs ?? 1000;
     this.timeoutMs = opts.timeoutMs ?? 900_000;
     this.recover();
@@ -92,7 +94,7 @@ export class Queue {
     db.update(schema.jobs)
       .set({
         status: "failed",
-        error: "Interrupted by an app restart — please forge again.",
+        error: "Wavesmith was closed while this was being made — press Forge again.",
         finishedAt: Date.now(),
       })
       .where(eq(schema.jobs.status, "running"))
@@ -180,7 +182,7 @@ export class Queue {
     } catch (err) {
       const message =
         err instanceof EngineOfflineError
-          ? "Engine offline — start it with scripts/dev.sh and try again."
+          ? "The music engine isn't running. Quit Wavesmith, start it again, then press Forge once more."
           : err instanceof Error
             ? err.message
             : "Unknown error";
@@ -196,17 +198,22 @@ export class Queue {
   private async runGenerate(jobId: string, payload: GenerateJobPayload): Promise<void> {
     // 1. Engine readiness. A lazily-booted engine needs the explicit warm-up
     //    (thread-executor path keeps /health live; pins the 1.7B LM).
-    this.stages.set(jobId, "Checking engine...");
-    const health = await this.engine.health();
+    //    The engine is resolved once here and used for the whole job, so
+    //    changing engines in Settings mid-forge cannot split a job in two.
+    const engine = this.fixedEngine ?? getEngineClient();
+    this.stages.set(jobId, "Checking the music engine…");
+    const health = await engine.health();
     if (health.state === "offline") {
+      // A hosted engine says exactly what is missing (e.g. its key).
+      if (health.problem) throw new Error(health.problem);
       throw new EngineOfflineError();
     }
     // Warm up when EITHER component is missing: skipping warmUp while only the
     // LM is unloaded would let the engine lazy-load the small 0.6B model
     // instead of the pinned 1.7B (the silent-downgrade trap, ENGINE_NOTES §2).
     if (!health.modelsInitialized || !health.llmInitialized) {
-      this.stages.set(jobId, "Warming up the engine (first run takes a minute)...");
-      await this.engine.warmUp();
+      this.stages.set(jobId, "Warming up the music engine (about a minute the first time)…");
+      await engine.warmUp();
     }
 
     // 2. Submit. One batched call per forge — N takes, one queue slot (M0 decision).
@@ -227,7 +234,7 @@ export class Queue {
       batchSize: variations,
       seeds,
     };
-    const { taskId } = await this.engine.generate(req);
+    const { taskId } = await engine.generate(req);
 
     // 3. Poll to terminal state, persisting progress for the queue-strip UI.
     //    Transient poll failures are tolerated (a multi-minute render must not
@@ -235,7 +242,7 @@ export class Queue {
     //    failures beyond the budget fail the job.
     const deadline = Date.now() + this.timeoutMs;
     let consecutivePollFailures = 0;
-    let status = await this.engine.getTask(taskId);
+    let status = await engine.getTask(taskId);
     for (;;) {
       if (status.state !== "queued" && status.state !== "running") break;
       if (Date.now() > deadline) {
@@ -250,7 +257,7 @@ export class Queue {
       if (status.stage) this.stages.set(jobId, status.stage);
       await sleep(this.pollMs);
       try {
-        status = await this.engine.getTask(taskId);
+        status = await engine.getTask(taskId);
         consecutivePollFailures = 0;
       } catch (err) {
         consecutivePollFailures += 1;
@@ -264,14 +271,14 @@ export class Queue {
     if (status.takes.length === 0) {
       // Belt-and-braces: the client already maps this to failed, but the queue
       // owns job semantics — a "success" with no audio must never reach users.
-      throw new Error("Engine reported success but returned no audio files — try forging again.");
+      throw new Error("The engine finished but produced no audio — press Forge again.");
     }
 
     // 4. Materialize takes in two phases so a mid-batch download failure can't
     //    half-populate the library: (A) download EVERY take to disk; (B) only
     //    then insert the songs rows. On any download error, remove what
     //    arrived and fail the whole job — variations are one atomic forge.
-    this.stages.set(jobId, "Saving songs...");
+    this.stages.set(jobId, "Saving your songs…");
     const variationGroupId = crypto.randomUUID();
     const staged: Array<{ songId: string; relPath: string; absPath: string }> = [];
     const createdDirs: string[] = [];
@@ -282,7 +289,7 @@ export class Queue {
         const absPath = path.join(env.audioDir, relPath);
         fs.mkdirSync(path.dirname(absPath), { recursive: true });
         createdDirs.push(path.dirname(absPath)); // track BEFORE download: a failed take's dir is litter too
-        await this.engine.downloadAudio(take.fileUrl, absPath);
+        await engine.downloadAudio(take.fileUrl, absPath);
         staged.push({ songId, relPath, absPath });
       }
     } catch (err) {
@@ -340,7 +347,7 @@ export class Queue {
     if (!song) throw new Error("Song not found — it may have been deleted.");
     const masterAbs = songAudioAbsPath(song);
     if (!masterAbs || !fs.existsSync(masterAbs)) {
-      throw new Error("Master audio missing on disk — cannot separate stems.");
+      throw new Error("This song's audio file is missing from the songs folder, so it cannot be split into stems.");
     }
 
     // Replace any prior stems for this song (re-run is allowed).
@@ -390,15 +397,15 @@ export class Queue {
     } else {
       const stem = listStemsForSong(payload.songId).find((s) => s.stemName === payload.source);
       if (!stem) {
-        throw new Error(`Stem "${payload.source}" not ready — generate stems first, or transcribe from master.`);
+        throw new Error(`The ${payload.source} stem does not exist yet — split the song into stems first, or export MIDI from the full song.`);
       }
       inputAbs = path.resolve(env.audioDir, stem.path);
       if (!inputAbs.startsWith(env.audioDir + path.sep) || !fs.existsSync(inputAbs)) {
-        throw new Error(`Stem audio missing on disk for "${payload.source}".`);
+        throw new Error(`The ${payload.source} stem's audio file is missing from the songs folder.`);
       }
     }
     if (!inputAbs || !fs.existsSync(inputAbs)) {
-      throw new Error("Source audio missing on disk — cannot transcribe to MIDI.");
+      throw new Error("This song's audio file is missing from the songs folder, so MIDI cannot be exported.");
     }
 
     const midiAbs = await transcribeToMidi(inputAbs, payload.songId, payload.source, (fraction, stage) => {

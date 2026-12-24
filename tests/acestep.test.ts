@@ -145,7 +145,7 @@ describe("AceStepClient.getTask", () => {
     );
     const status = await client.getTask("t");
     expect(status.state).toBe("failed");
-    expect(status.error).toContain("no audio files");
+    expect(status.error).toContain("produced no audio");
   });
 
   it("splits the batch-joined seed_value into per-take seeds", async () => {

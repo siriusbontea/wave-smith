@@ -20,6 +20,7 @@ import fs from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { env } from "@/lib/env";
+import { getAppSettings } from "@/lib/settings/app";
 import {
   type EngineClient,
   type EngineHealth,
@@ -136,7 +137,8 @@ export class AceStepClient implements EngineClient {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         init_llm: true,
-        lm_model_path: env.ENGINE_INIT_LM_MODEL,
+        // The planning model chosen in Settings (defaults to ENGINE_INIT_LM_MODEL).
+        lm_model_path: getAppSettings().engineLmModel,
       }),
       timeoutMs: 900_000,
     });
@@ -225,7 +227,7 @@ export class AceStepClient implements EngineClient {
           progress: 1,
           stage: "failed",
           takes: [],
-          error: "Engine reported success but returned no audio files — try forging again.",
+          error: "The engine finished but produced no audio — press Forge again.",
         };
       }
       return {

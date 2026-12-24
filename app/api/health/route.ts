@@ -10,14 +10,11 @@
 import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import { getEngineClient } from "@/lib/engine";
-import { getLyricsClient } from "@/lib/lyrics";
+import { cachedWriterStatus } from "@/lib/lyrics/serial";
 import { env } from "@/lib/env";
+import pkg from "@/package.json";
 
 export const dynamic = "force-dynamic"; // health must never be statically cached
-
-/** Lyrics availability probed at most every 30 s — keep /api/health snappy
- *  under the UI's 1 s job polling without hammering Ollama. */
-let lyricsCache: { available: boolean; at: number } | null = null;
 
 export async function GET() {
   let dbOk = false;
@@ -40,20 +37,27 @@ export async function GET() {
       loadedLmModel: null,
     }));
 
-  if (!lyricsCache || Date.now() - lyricsCache.at > 30_000) {
-    const available = await getLyricsClient()
-      .available()
-      .catch(() => false);
-    lyricsCache = { available, at: Date.now() };
-  }
+  // Probed at most every 30 s (lib/lyrics/serial.ts) — keeps /api/health
+  // snappy under the UI's polling without hammering Ollama or the Grok app.
+  const lyrics = await cachedWriterStatus().catch(() => ({
+    provider: "local" as const,
+    available: false,
+    reason: "Could not check the lyric writer.",
+    model: null,
+  }));
 
   return NextResponse.json({
     app: "ok",
-    version: "0.1.0",
+    version: pkg.version,
     db: dbOk ? "ok" : "error",
     mockEngine: env.MOCK_ENGINE,
     engine,
-    lyrics: { available: lyricsCache.available, model: env.LYRICS_MODEL },
+    lyrics: {
+      available: lyrics.available,
+      model: lyrics.model ?? "",
+      provider: lyrics.provider,
+      reason: lyrics.reason,
+    },
     timestamp: Date.now(),
   });
 }

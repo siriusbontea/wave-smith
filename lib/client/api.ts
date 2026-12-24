@@ -35,8 +35,12 @@ export interface HealthView {
     llmInitialized: boolean;
     loadedModel: string | null;
     loadedLmModel: string | null;
+    /** Which music engine answered: "local", "elevenlabs", "lyria" or "mock". */
+    provider?: string;
+    /** Plain-language reason a hosted engine cannot be used right now. */
+    problem?: string | null;
   };
-  lyrics: { available: boolean; model: string };
+  lyrics: { available: boolean; model: string; provider: string; reason: string | null };
 }
 
 export interface EnhanceView {
@@ -114,7 +118,7 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
     if (res.status === 404) {
       throw new Error(
         detail ??
-          "Wavesmith API not found — the app server may not be running. Start it with scripts/dev.sh (or pnpm dev).",
+          "Wavesmith did not answer. Quit it and start it again.",
       );
     }
     throw new Error(detail ?? `Request failed (${res.status})`);

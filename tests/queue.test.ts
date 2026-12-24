@@ -213,7 +213,7 @@ describe("Queue (mock engine)", () => {
     expect(lmCold.warmUpCalled).toBe(true);
   });
 
-  it("maps an offline engine to the actionable scripts/dev.sh message", async () => {
+  it("maps an offline engine to a plain-language message", async () => {
     class OfflineEngine extends MockEngineClient {
       override async health(): Promise<EngineHealth> {
         return {
@@ -228,7 +228,7 @@ describe("Queue (mock engine)", () => {
     const q = new Queue({ engine: new OfflineEngine(), pollMs: 5, timeoutMs: 5000 });
     const job = await waitForJob(q.enqueue("generate", payload()));
     expect(job.status).toBe("failed");
-    expect(job.error).toContain("scripts/dev.sh");
+    expect(job.error).toContain("music engine isn't running");
   });
 
   it("fails an expired/unknown task via the poll timeout (ENGINE_NOTES §3 safety net)", async () => {
@@ -290,7 +290,7 @@ describe("Queue (mock engine)", () => {
     new Queue({ engine: new MockEngineClient(), pollMs: 5 });
     const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, "orphan-1")).get()!;
     expect(job.status).toBe("failed");
-    expect(job.error).toMatch(/restart/i);
+    expect(job.error).toMatch(/was closed while/i);
   });
 
   it("re-runs jobs left queued across a restart", async () => {

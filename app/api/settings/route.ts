@@ -8,14 +8,15 @@ import { z } from "zod";
 import { env } from "@/lib/env";
 import { listSettings, setSetting } from "@/lib/settings/queries";
 import { getEngineClient } from "@/lib/engine";
-import { getLyricsClient } from "@/lib/lyrics";
+import { cachedWriterStatus } from "@/lib/lyrics/serial";
+import { lastGenerationStats } from "@/lib/queue/stats";
 
 export const dynamic = "force-dynamic";
 
 function dirSizeBytes(dir: string): number {
   let total = 0;
   if (!fs.existsSync(dir)) return 0;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ dir, { withFileTypes: true })) {
     const p = `${dir}/${entry.name}`;
     if (entry.isDirectory()) total += dirSizeBytes(p);
     else total += fs.statSync(p).size;
@@ -33,7 +34,7 @@ export async function GET() {
       loadedModel: null,
       loadedLmModel: null,
     }));
-  const lyricsAvailable = await getLyricsClient().available().catch(() => false);
+  const lyrics = await cachedWriterStatus().catch(() => null);
   const settings = listSettings();
   return NextResponse.json({
     settings,
@@ -47,9 +48,10 @@ export async function GET() {
       dbBytes: fs.existsSync(env.dbPath) ? fs.statSync(env.dbPath).size : 0,
     },
     engine,
-    lyrics: { available: lyricsAvailable, model: env.LYRICS_MODEL },
+    lyrics: { available: lyrics?.available ?? false, model: lyrics?.model ?? "" },
     mockEngine: env.MOCK_ENGINE,
-    measuredGenerationS: 22.4,
+    // Measured, not quoted: the most recent real forge on this machine.
+    lastGeneration: lastGenerationStats(),
   });
 }
 

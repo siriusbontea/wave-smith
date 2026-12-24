@@ -19,10 +19,10 @@ export function spawnFfmpeg(args: string[]): Promise<void> {
       stderr += d.toString();
     });
     proc.on("error", (err) =>
-      reject(new Error(`ffmpeg not available: ${err.message} (install via Homebrew)`)),
+      reject(new Error(`The audio converter (ffmpeg) is not installed (${err.message}) — run the Wavesmith installer again to add it.`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-400)}`)),
+      code === 0 ? resolve() : reject(new Error(`Audio conversion stopped unexpectedly (code ${code}): ${stderr.slice(-400)}`)),
     );
   });
 }
@@ -44,6 +44,28 @@ export async function ensureMp3(wavAbsPath: string): Promise<string> {
     throw err;
   }
   return mp3Path;
+}
+
+/** Length of an audio file in seconds via ffprobe (ships with ffmpeg), or
+ *  null when it cannot be read — callers treat the length as unknown. */
+export function probeDurationS(absPath: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const proc = spawn("ffprobe", [
+      "-v", "error",
+      "-show_entries", "format=duration",
+      "-of", "default=noprint_wrappers=1:nokey=1",
+      absPath,
+    ]);
+    let out = "";
+    proc.stdout.on("data", (d: Buffer) => {
+      out += d.toString();
+    });
+    proc.on("error", () => resolve(null));
+    proc.on("close", (code) => {
+      const seconds = Number.parseFloat(out.trim());
+      resolve(code === 0 && Number.isFinite(seconds) && seconds > 0 ? seconds : null);
+    });
+  });
 }
 
 /** Suggest a filesystem-safe download filename from a song title. */

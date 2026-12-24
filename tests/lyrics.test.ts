@@ -33,12 +33,12 @@ describe("cleanLyricsOutput", () => {
 
   it("throws on an unclosed think block (token budget hit mid-thought)", () => {
     expect(() => cleanLyricsOutput("<think>endless reasoning never closes")).toThrow(
-      /truncated/i,
+      /ran out of room/i,
     );
   });
 
   it("throws on empty output rather than returning blank lyrics", () => {
-    expect(() => cleanLyricsOutput("<think>only thoughts</think>   ")).toThrow(/empty/i);
+    expect(() => cleanLyricsOutput("<think>only thoughts</think>   ")).toThrow(/returned nothing/i);
   });
 });
 

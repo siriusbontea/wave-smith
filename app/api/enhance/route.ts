@@ -49,18 +49,18 @@ export async function POST(req: Request) {
   } catch (err) {
     if (err instanceof EngineLmUnavailableError) {
       return NextResponse.json(
-        { error: "The engine's language model is not loaded yet — try again shortly." },
+        { error: "The engine's planning model is still loading, or this music engine has none — try again in a moment." },
         { status: 503 },
       );
     }
     if (err instanceof EngineOfflineError) {
       return NextResponse.json(
-        { error: "Engine offline — start it with scripts/dev.sh." },
+        { error: "The music engine isn't running. Quit Wavesmith and start it again." },
         { status: 503 },
       );
     }
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Enhance failed" },
+      { error: err instanceof Error ? err.message : "Could not plan the song" },
       { status: 502 },
     );
   }

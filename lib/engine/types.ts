@@ -30,6 +30,12 @@ export interface EngineHealth {
   /** Configured primary DiT name as reported (NOT a load indicator). */
   loadedModel: string | null;
   loadedLmModel: string | null;
+  /** Which engine answered. Absent means the local engine. */
+  provider?: "local" | "elevenlabs" | "lyria";
+  /** A plain-language reason the engine cannot be used, when there is one the
+   *  person can act on (e.g. a missing key). Absent/null for the local engine,
+   *  whose three states already say what is wrong. */
+  problem?: string | null;
 }
 
 export interface GenerateRequest {

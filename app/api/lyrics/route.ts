@@ -1,14 +1,16 @@
 /**
- * POST /api/lyrics — Generate Lyrics (spec §6.2/§9.2). Calls the LyricsClient
- * seam; 503 when the lyrics LLM is unavailable (the UI hides the button, but
- * a direct call still gets an honest answer).
+ * POST /api/lyrics — Generate Lyrics (spec §6.2/§9.2). Calls the SongWriter
+ * seam (the writer chosen in Settings); 503 with the writer's own plain
+ * reason when it is not ready (the UI hides the button, but a direct call
+ * still gets an honest answer).
  *
- * Calls are serialized via a module-level promise chain: the local LLM and the
- * engine LM share machine resources, and concurrent generations would contend.
+ * Calls are serialized (lib/lyrics/serial.ts): the local LLM and the engine LM
+ * share machine resources, and concurrent generations would contend.
  */
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getLyricsClient } from "@/lib/lyrics";
+import { runSerial } from "@/lib/lyrics/serial";
 
 export const dynamic = "force-dynamic";
 
@@ -21,8 +23,6 @@ const LyricsSchema = z
     language: z.string().max(30).optional(),
   })
   .strict();
-
-let chain: Promise<unknown> = Promise.resolve();
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -40,18 +40,16 @@ export async function POST(req: Request) {
   }
 
   const client = getLyricsClient();
-  if (!(await client.available())) {
+  const status = await client.status();
+  if (!status.available) {
     return NextResponse.json(
-      { error: "Lyrics LLM unavailable — is Ollama running with the configured model?" },
+      { error: status.reason ?? "The lyric writer is not available right now." },
       { status: 503 },
     );
   }
 
-  const run = chain.then(() => client.generateLyrics(parsed.data));
-  // Keep the chain alive even when a generation fails.
-  chain = run.catch(() => undefined);
   try {
-    const lyrics = await run;
+    const lyrics = await runSerial(() => client.generateLyrics(parsed.data));
     return NextResponse.json({ lyrics });
   } catch (err) {
     return NextResponse.json(
