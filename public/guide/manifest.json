@@ -1,0 +1,54 @@
+{
+  "welcome": {
+    "width": 2240,
+    "height": 1600
+  },
+  "setup-computer": {
+    "width": 1536,
+    "height": 1562
+  },
+  "setup-engine": {
+    "width": 1536,
+    "height": 1598
+  },
+  "setup-writer": {
+    "width": 1536,
+    "height": 2490
+  },
+  "create": {
+    "width": 2240,
+    "height": 1492
+  },
+  "create-advanced": {
+    "width": 2240,
+    "height": 3474
+  },
+  "create-done": {
+    "width": 2240,
+    "height": 1600
+  },
+  "library": {
+    "width": 2240,
+    "height": 1842
+  },
+  "song": {
+    "width": 2240,
+    "height": 1600
+  },
+  "song-stems": {
+    "width": 1472,
+    "height": 542
+  },
+  "song-midi": {
+    "width": 1472,
+    "height": 468
+  },
+  "settings-engine": {
+    "width": 1280,
+    "height": 1046
+  },
+  "settings-writer": {
+    "width": 1280,
+    "height": 1554
+  }
+}

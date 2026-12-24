@@ -8,6 +8,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Grid2x2, List, Upload } from "lucide-react";
+import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { SongCard } from "@/components/library/song-card";
@@ -15,6 +16,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fetchSongs, importLibrary, type SongView } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
+
+/** How many grid columns a set of takes spans (never more than the grid has). */
+const GROUP_SPAN: Record<number, string> = {
+  1: "col-span-1",
+  2: "col-span-2",
+  3: "col-span-2 sm:col-span-3",
+  4: "col-span-2 sm:col-span-3 md:col-span-4",
+};
 
 export function LibraryView() {
   const { data: songs, refetch } = useQuery({
@@ -59,11 +68,15 @@ export function LibraryView() {
       const json: unknown = JSON.parse(await file.text());
       const { imported, missingAudio } = await importLibrary(json);
       await refetch();
-      toast.success(`Imported ${imported} songs`, {
-        description: missingAudio ? `${missingAudio} have no audio on disk yet.` : undefined,
+      toast.success(`Brought in ${imported} ${imported === 1 ? "song" : "songs"}`, {
+        description: missingAudio
+          ? `${missingAudio} of them have no audio yet — copy their files into your songs folder (Settings → Your files).`
+          : undefined,
       });
     } catch (err) {
-      toast.error("Import failed", { description: err instanceof Error ? err.message : undefined });
+      toast.error("Couldn't read that file", {
+        description: err instanceof Error ? err.message : "It does not look like a Wavesmith song list.",
+      });
     }
   }
 
@@ -75,7 +88,8 @@ export function LibraryView() {
           data-testid="library-search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search title or prompt…"
+          aria-label="Search your songs"
+          placeholder="Search by title or description…"
           className="h-9 max-w-xs"
         />
         <Button
@@ -84,14 +98,21 @@ export function LibraryView() {
           onClick={() => setFavoritesOnly((v) => !v)}
           aria-pressed={favoritesOnly}
         >
-          Favorites
+          Favourites only
         </Button>
         <div className="ml-auto flex items-center gap-2">
           <a href="/api/library/export" download>
-            <Button variant="outline" size="sm">Export</Button>
+            <Button variant="outline" size="sm" title="Save a list of your songs and their details as one file (audio not included)">
+              Export list
+            </Button>
           </a>
-          <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()}>
-            <Upload className="size-4" /> Import
+          <Button
+            variant="outline"
+            size="sm"
+            title="Bring in a song list you exported earlier"
+            onClick={() => fileInput.current?.click()}
+          >
+            <Upload className="size-4" /> Import list
           </Button>
           <input
             ref={fileInput}
@@ -108,7 +129,8 @@ export function LibraryView() {
             <button
               type="button"
               onClick={() => setView("grid")}
-              aria-label="Grid view"
+              aria-label="Show as a grid"
+              title="Show as a grid"
               aria-pressed={view === "grid"}
               className={cn("p-2", view === "grid" && "bg-accent")}
             >
@@ -117,7 +139,8 @@ export function LibraryView() {
             <button
               type="button"
               onClick={() => setView("list")}
-              aria-label="List view"
+              aria-label="Show as a list"
+              title="Show as a list"
               aria-pressed={view === "list"}
               className={cn("p-2", view === "list" && "bg-accent")}
             >
@@ -153,34 +176,56 @@ export function LibraryView() {
       ) : groups.length === 0 ? (
         <div className="py-16 text-center text-muted-foreground" data-testid="library-empty">
           {songs.length === 0 ? (
-            <>Nothing here yet — <a href="/" className="underline">forge your first song</a>.</>
+            <>
+              Your songs will appear here.{" "}
+              <Link href="/" className="underline underline-offset-2">
+                Make your first one
+              </Link>
+              .
+            </>
           ) : (
-            "No songs match your filters."
+            "No songs match. Clear the search or the filters above to see everything."
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-6">
-          {groups.map((group) => (
-            <div key={group[0]!.variationGroupId} className="flex flex-col gap-2">
-              {group.length > 1 && (
-                <p className="text-xs font-medium text-muted-foreground">
-                  {group.length} variations
-                </p>
-              )}
+        view === "grid" ? (
+          // One shared grid: a set of takes sits side by side under its label
+          // and single songs fill the remaining columns, instead of every idea
+          // starting a row of its own and leaving most of it empty.
+          <div className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 md:grid-cols-4">
+            {groups.map((group) => (
               <div
-                className={cn(
-                  view === "grid"
-                    ? "grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4"
-                    : "flex flex-col gap-2",
-                )}
+                key={group[0]!.variationGroupId}
+                className={cn("grid grid-cols-subgrid content-start gap-y-2", GROUP_SPAN[Math.min(group.length, 4)])}
               >
+                {/* Always present, so cards line up whether or not there is a label. */}
+                <p className="col-span-full h-4 text-xs font-medium text-muted-foreground">
+                  {group.length > 1 ? `${group.length} takes of the same idea` : null}
+                </p>
                 {group.map((song) => (
                   <SongCard key={song.id} song={song} view={view} />
                 ))}
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-6">
+            {groups.map((group) => (
+              <div key={group[0]!.variationGroupId} className="flex flex-col gap-2">
+                {group.length > 1 && (
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {group.length} takes of the same idea
+                  </p>
+                )}
+                <div className="flex flex-col gap-2">
+                  {group.map((song) => (
+                    <SongCard key={song.id} song={song} view={view} />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       )}
     </div>
   );

@@ -31,13 +31,63 @@ function createDb(): DB {
     );
   }
   fs.mkdirSync(path.dirname(env.dbPath), { recursive: true });
-  const sqlite = new Database(env.dbPath);
-  sqlite.pragma("journal_mode = WAL"); // readers don't block the queue worker's writes
-  sqlite.pragma("foreign_keys = ON"); // stems.song_id cascade relies on this
-  const database = drizzle(sqlite, { schema });
-  // Idempotent: applies only migrations not yet recorded in __drizzle_migrations.
-  migrate(database, { migrationsFolder });
-  return database;
+  return withSetupLock(`${env.dbPath}.setup.lock`, () => {
+    const sqlite = new Database(env.dbPath);
+    // Wait for a competing writer instead of failing straight away.
+    sqlite.pragma("busy_timeout = 5000");
+    sqlite.pragma("journal_mode = WAL"); // readers don't block the queue worker's writes
+    sqlite.pragma("foreign_keys = ON"); // stems.song_id cascade relies on this
+    const database = drizzle(sqlite, { schema });
+    // Idempotent: applies only migrations not yet recorded in __drizzle_migrations.
+    migrate(database, { migrationsFolder });
+    return database;
+  });
+}
+
+/**
+ * Serialise first-time setup across PROCESSES. `next build` imports this
+ * module in a dozen workers at once; on a fresh checkout they all found an
+ * empty database, all tried to create the schema, and all but one crashed
+ * ("database is locked" / "table already exists"). Drizzle checks for pending
+ * migrations before it opens its transaction, so SQLite's own locking cannot
+ * close that gap — a lock directory can (mkdir is atomic).
+ *
+ * A lock older than STALE_MS is taken to be left over from a crashed process.
+ */
+const STALE_MS = 60_000;
+const WAIT_MS = 30_000;
+
+function withSetupLock<T>(lockDir: string, run: () => T): T {
+  const deadline = Date.now() + WAIT_MS;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      fs.mkdirSync(lockDir);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - fs.statSync(lockDir).mtimeMs > STALE_MS) {
+          fs.rmdirSync(lockDir);
+          continue;
+        }
+      } catch {
+        continue; // the holder released it between our two calls — retry now
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `Timed out waiting for another Wavesmith process to finish setting up the database ` +
+            `(${lockDir}). If nothing else is running, delete that folder and start again.`,
+        );
+      }
+      Atomics.wait(pause, 0, 0, 40); // synchronous sleep; this path runs once per process
+    }
+  }
+  try {
+    return run();
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
 }
 
 export const db: DB = globalForDb.__wavesmithDb ?? createDb();

@@ -20,6 +20,11 @@ export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
   retries: 0,
+  // One server, one database, one job queue: the specs share a library, so
+  // they run in order. In parallel they saw each other's songs and jobs
+  // ("expected 2 takes, found 4") and failed at random.
+  workers: 1,
+  fullyParallel: false,
   use: {
     baseURL: "http://127.0.0.1:3100",
     trace: "retain-on-failure",

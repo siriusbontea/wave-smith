@@ -46,6 +46,15 @@ export function playerAudio(): HTMLAudioElement | null {
   return audio;
 }
 
+/** Same element, created on demand. The waveform needs it at mount, which can
+ *  be BEFORE anything has been loaded into the player (React runs a child's
+ *  effects before its parent's) — returning null there left the waveform
+ *  permanently blank on a freshly opened song page. */
+export function ensurePlayerAudio(): HTMLAudioElement | null {
+  if (typeof window === "undefined") return null;
+  return ensureAudio((partial) => usePlayer.setState(partial));
+}
+
 function ensureAudio(set: (p: Partial<PlayerState>) => void): HTMLAudioElement {
   if (audio) return audio;
   const el = new Audio();

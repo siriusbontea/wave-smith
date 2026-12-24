@@ -13,7 +13,8 @@ export default function CreatePage() {
         <div className="text-center">
           <h1 className="text-3xl font-semibold tracking-tight">What do you want to hear?</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Describe it — Wavesmith forges full tracks with vocals, entirely on your machine.
+            Describe it and press Forge. Wavesmith makes complete songs, vocals included, on your own
+            computer.
           </p>
         </div>
         <CreateForm />

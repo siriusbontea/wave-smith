@@ -9,7 +9,7 @@ test("library play: forge → library card → mini-player plays", async ({ page
   await dismissTourIfPresent(page);
   await page.getByTestId("preset").first().click();
   await page.getByTestId("forge").click();
-  await expect(page.getByTestId("job-succeeded")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("job-succeeded").first()).toBeVisible({ timeout: 15_000 });
 
   await page.goto("/library");
   await expect(page.getByTestId("song-item").first()).toBeVisible();
@@ -27,7 +27,7 @@ test("song view opens with waveform and metadata", async ({ page }) => {
   await dismissTourIfPresent(page);
   await page.getByTestId("prompt-input").fill("library e2e song");
   await page.getByTestId("forge").click();
-  await expect(page.getByTestId("job-succeeded")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("job-succeeded").first()).toBeVisible({ timeout: 15_000 });
 
   await page.goto("/library");
   await page.getByTestId("song-item").first().click();

@@ -2,20 +2,25 @@
  * components/create/create-form.tsx — the Create page form (spec §9.2).
  *
  * Two tabs share one form state:
- *   Simple   — prompt, instrumental, duration, variations. The engine's LM
- *              plans lyrics/tags/structure under the hood (tooltip says so).
- *   Advanced — lyrics editor (+ Generate Lyrics via the local LLM when
- *              available, + Enhance via the engine LM), style tags, BPM,
- *              key/scale, time signature, seed.
+ *   Simple   — description, instrumental, length, takes. The engine plans
+ *              lyrics and structure on its own.
+ *   Advanced — lyrics editor (+ "Write lyrics" via the chosen lyric writer,
+ *              + "Plan it for me" via the engine's planning model), style
+ *              words, tempo, key, time signature, seed.
  *
  * Forge → POST /api/generate → the QueueStrip below tracks progress.
- * Style tags have no engine field (M0): they're appended to the prompt.
+ * Style words have no engine field (M0): they're appended to the description.
+ *
+ * Wording rule for this screen: say what a control does for the song, never
+ * how the software does it. Every non-obvious control carries an InfoTip.
  */
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import Link from "next/link";
+import { useEffect } from "react";
 import { toast } from "sonner";
+import { InfoTip } from "@/components/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -23,7 +28,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   enhance,
   fetchHealth,
@@ -31,6 +35,10 @@ import {
   generateLyrics,
   type ForgeParams,
 } from "@/lib/client/api";
+import { polishDescription } from "@/lib/client/providers";
+import { useCreateDraft, type CreateDraft } from "@/lib/create/draft";
+import { LYRICS_PROVIDER_INFO, isLyricsProvider } from "@/lib/providers/catalog";
+import { TIME_SIGNATURES, isTimeSignature } from "@/lib/music";
 
 /** Six one-click presets (spec §9.2). */
 const PRESETS = [
@@ -43,7 +51,7 @@ const PRESETS = [
 ] as const;
 
 const DURATIONS = [
-  { value: "auto", label: "Auto" },
+  { value: "auto", label: "Let the engine decide" },
   { value: "30", label: "30 seconds" },
   { value: "60", label: "1 minute" },
   { value: "120", label: "2 minutes" },
@@ -83,32 +91,60 @@ export function CreateForm() {
     retry: 2,
   });
 
-  // Shared form state (both tabs read/write the same forge payload).
-  const [prompt, setPrompt] = useState("");
-  const [instrumental, setInstrumental] = useState(false);
-  const [duration, setDuration] = useState<string>("auto");
-  const [variations, setVariations] = useState(2);
-  const [lyrics, setLyrics] = useState("");
-  const [styleTags, setStyleTags] = useState("");
-  const [bpm, setBpm] = useState("");
-  const [keyScale, setKeyScale] = useState<string>("auto");
-  const [timeSignature, setTimeSignature] = useState<string>("auto");
-  const [seed, setSeed] = useState("");
-  const [explicitLyrics, setExplicitLyrics] = useState(false);
+  // Shared form state (both tabs read/write the same forge payload). It lives
+  // in the draft store, not in this component, so leaving the page or
+  // reloading does not throw away a half-written song.
+  const draft = useCreateDraft();
+  const {
+    prompt, instrumental, duration, variations, lyrics, styleTags,
+    bpm, keyScale, timeSignature, seed, explicitLyrics, tab,
+  } = draft;
+  const setField = draft.set;
+  const hydrateDraft = draft.hydrate;
+  useEffect(() => hydrateDraft(), [hydrateDraft]);
+  const setter =
+    <K extends keyof CreateDraft>(key: K) =>
+    (value: CreateDraft[K]) =>
+      setField({ [key]: value } as Pick<CreateDraft, K>);
+  const setPrompt = setter("prompt");
+  const setInstrumental = setter("instrumental");
+  const setDuration = setter("duration");
+  const setVariations = setter("variations");
+  const setLyrics = setter("lyrics");
+  const setStyleTags = setter("styleTags");
+  const setBpm = setter("bpm");
+  const setKeyScale = setter("keyScale");
+  const setTimeSignature = setter("timeSignature");
+  const setSeed = setter("seed");
+  const setExplicitLyrics = setter("explicitLyrics");
 
   const forgeMutation = useMutation({
     mutationFn: forge,
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      toast("Forging…", { description: "Track progress in the queue below." });
+      toast("Making your song…", { description: "Progress is shown just below." });
     },
-    onError: (err) => toast.error("Couldn't start the forge", { description: err.message }),
+    onError: (err) => toast.error("Couldn't start your song", { description: err.message }),
   });
 
   const lyricsMutation = useMutation({
     mutationFn: generateLyrics,
     onSuccess: (text) => setLyrics(text),
-    onError: (err) => toast.error("Lyric generation failed", { description: err.message }),
+    onError: (err) => toast.error("Couldn't write lyrics", { description: err.message }),
+  });
+
+  // "Improve description": the lyric writer rewrites the idea as a fuller
+  // music description. The old text is one click away (Undo in the toast).
+  const polishMutation = useMutation({
+    mutationFn: polishDescription,
+    onSuccess: (improved, original) => {
+      setPrompt(improved);
+      toast("Description improved", {
+        description: "Edit it freely, or put your own words back.",
+        action: { label: "Undo", onClick: () => setPrompt(original) },
+      });
+    },
+    onError: (err) => toast.error("Couldn't improve the description", { description: err.message }),
   });
 
   const enhanceMutation = useMutation({
@@ -127,15 +163,15 @@ export function CreateForm() {
         const normalized = normalizeKeyScale(plan.keyScale);
         if (KEY_SCALES.includes(normalized)) setKeyScale(normalized);
       }
-      if (timeSignature === "auto" && ["2", "3", "4", "6"].includes(plan.timeSignature)) {
+      if (timeSignature === "auto" && isTimeSignature(plan.timeSignature)) {
         setTimeSignature(plan.timeSignature);
       }
       if (duration === "auto" && plan.durationS) {
         setDuration(String(nearestDuration(plan.durationS)));
       }
-      toast("Enhanced", { description: "The plan is in the fields — edit anything, then Forge." });
+      toast("Song planned", { description: "The plan is in the boxes below — change anything, then Forge." });
     },
-    onError: (err) => toast.error("Enhance failed", { description: err.message }),
+    onError: (err) => toast.error("Couldn't plan the song", { description: err.message }),
   });
 
   function buildParams(): ForgeParams {
@@ -162,6 +198,15 @@ export function CreateForm() {
 
   const canForge = prompt.trim().length > 0 && !forgeMutation.isPending && !healthError;
   const lyricsAvailable = health?.lyrics.available ?? false;
+  const writerId = health?.lyrics.provider;
+  const writerLabel = health?.mockEngine
+    ? "Demo writer"
+    : writerId && isLyricsProvider(writerId)
+      ? LYRICS_PROVIDER_INFO[writerId].label
+      : "";
+  // Text leaves the computer for every writer except the local one.
+  const writerIsRemote = !health?.mockEngine && (writerId === "grok-cli" || writerId === "api");
+  const anyWriting = lyricsMutation.isPending || enhanceMutation.isPending || polishMutation.isPending;
   // Enhance needs the engine LM specifically — a "ready" engine whose LM init
   // failed would 503 forever (ENGINE_NOTES §2: LM init is never retried).
   const enhanceReady =
@@ -170,18 +215,47 @@ export function CreateForm() {
 
   return (
     <div className="flex w-full max-w-2xl flex-col gap-6">
-      {/* Hero prompt */}
-      <Textarea
-        data-testid="prompt-input"
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-        placeholder="Describe the song you want…"
-        rows={3}
-        className="resize-none text-base"
-      />
+      {/* Hero description */}
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="prompt" className="sr-only">
+          Describe the song you want
+        </Label>
+        <Textarea
+          id="prompt"
+          data-testid="prompt-input"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder="Describe the song you want — a mood, a style, instruments, who is singing…"
+          rows={3}
+          className="resize-none text-base"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            A few words are enough. More detail gives you more control.
+          </p>
+          {lyricsAvailable ? (
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="improve-description"
+                disabled={!prompt.trim() || anyWriting}
+                onClick={() => polishMutation.mutate(prompt)}
+              >
+                {polishMutation.isPending ? "Improving…" : "Improve description"}
+              </Button>
+              <InfoTip label="About Improve description">
+                Rewrites your idea as a fuller music description — genre, mood, instruments, voice — using
+                your lyric writer ({writerLabel}).
+                {writerIsRemote ? " Your description is sent to that service." : " Nothing leaves this computer."}
+              </InfoTip>
+            </div>
+          ) : null}
+        </div>
+      </div>
 
-      {/* Presets */}
-      <div className="flex flex-wrap gap-2">
+      {/* Starting points */}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Starting points">
         {PRESETS.map((p) => (
           <Button
             key={p.label}
@@ -195,7 +269,7 @@ export function CreateForm() {
         ))}
       </div>
 
-      <Tabs defaultValue="simple">
+      <Tabs value={tab} onValueChange={(v) => setField({ tab: v === "advanced" ? "advanced" : "simple" })}>
         <TabsList>
           <TabsTrigger value="simple">Simple</TabsTrigger>
           <TabsTrigger value="advanced" data-testid="advanced-tab">Advanced</TabsTrigger>
@@ -203,20 +277,17 @@ export function CreateForm() {
 
         {/* ── Simple ── */}
         <TabsContent value="simple" className="flex flex-col gap-4 pt-2">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <div className="flex items-center gap-2">
-                <Switch id="instrumental" checked={instrumental} onCheckedChange={setInstrumental} />
-                <Label htmlFor="instrumental">Instrumental</Label>
-              </div>
-            </TooltipTrigger>
-            <TooltipContent>
-              Leave off for vocals — the engine writes lyrics and structure for you.
-            </TooltipContent>
-          </Tooltip>
+          <div className="flex items-center gap-2">
+            <Switch id="instrumental" checked={instrumental} onCheckedChange={setInstrumental} />
+            <Label htmlFor="instrumental">Instrumental</Label>
+            <InfoTip label="About instrumental">
+              On: music only, no singing. Off: the song has vocals — if you give no lyrics, the engine
+              writes them for you.
+            </InfoTip>
+          </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="duration-simple">Duration</Label>
+              <FieldLabel htmlFor="duration-simple" tip={LENGTH_TIP}>Length</FieldLabel>
               <Select value={duration} onValueChange={setDuration}>
                 <SelectTrigger id="duration-simple"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -227,7 +298,7 @@ export function CreateForm() {
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label id="variations-label-simple">Variations</Label>
+              <FieldLabel id="variations-label-simple" tip={TAKES_TIP}>Takes</FieldLabel>
               <div className="flex gap-1" role="group" aria-labelledby="variations-label-simple">
                 {[1, 2, 3, 4].map((n) => (
                   <Button
@@ -249,14 +320,19 @@ export function CreateForm() {
         {/* ── Advanced ── */}
         <TabsContent value="advanced" className="flex flex-col gap-4 pt-2">
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="lyrics">Lyrics</Label>
-              <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <FieldLabel htmlFor="lyrics" tip={LYRICS_TIP}>Lyrics</FieldLabel>
+              <div className="flex flex-wrap items-center gap-3">
                 {lyricsAvailable && (
                   <>
                     <div className="flex items-center gap-1.5">
                       <Switch id="explicit" checked={explicitLyrics} onCheckedChange={setExplicitLyrics} />
                       <Label htmlFor="explicit" className="text-xs text-muted-foreground">Explicit</Label>
+                      <InfoTip label="About explicit lyrics">
+                        Tells the lyric writer that strong language and adult themes are welcome. Wavesmith
+                        never filters lyrics either way
+                        {writerIsRemote ? "; the service you chose may still refuse or soften them." : "."}
+                      </InfoTip>
                     </div>
                     <Button
                       variant="outline"
@@ -264,7 +340,7 @@ export function CreateForm() {
                       data-testid="generate-lyrics"
                       // Mutually exclusive with Enhance: both write the lyrics
                       // editor and both drive an LM on shared machine resources.
-                      disabled={!prompt.trim() || lyricsMutation.isPending || enhanceMutation.isPending}
+                      disabled={!prompt.trim() || instrumental || anyWriting}
                       onClick={() =>
                         lyricsMutation.mutate({
                           prompt,
@@ -280,17 +356,16 @@ export function CreateForm() {
                         })
                       }
                     >
-                      {lyricsMutation.isPending ? "Writing…" : "Generate Lyrics"}
+                      {lyricsMutation.isPending ? "Writing…" : "Write lyrics"}
                     </Button>
                   </>
                 )}
+                <div className="flex items-center gap-1">
                 <Button
                   variant="outline"
                   size="sm"
                   data-testid="enhance"
-                  disabled={
-                    !prompt.trim() || !enhanceReady || enhanceMutation.isPending || lyricsMutation.isPending
-                  }
+                  disabled={!prompt.trim() || !enhanceReady || anyWriting}
                   onClick={() =>
                     enhanceMutation.mutate({
                       prompt,
@@ -308,8 +383,14 @@ export function CreateForm() {
                     })
                   }
                 >
-                  {enhanceMutation.isPending ? "Enhancing…" : "Enhance"}
+                  {enhanceMutation.isPending ? "Planning…" : "Plan it for me"}
                 </Button>
+                <InfoTip label="About Plan it for me">
+                  The music engine plans the whole song from your description — lyrics, tempo, key and
+                  length — and fills in the boxes below so you can adjust them before you Forge. Anything
+                  you already set is kept.
+                </InfoTip>
+                </div>
               </div>
             </div>
             <Textarea
@@ -317,15 +398,38 @@ export function CreateForm() {
               data-testid="lyrics-input"
               value={lyrics}
               onChange={(e) => setLyrics(e.target.value)}
-              placeholder={instrumental ? "Instrumental — no lyrics" : "[verse]\nYour lyrics, passed to the engine exactly as written…"}
+              placeholder={
+                instrumental
+                  ? "Instrumental is on — no lyrics"
+                  : "[Verse]\nYour words, sung exactly as written…\n\n[Chorus]\n…"
+              }
               rows={8}
               disabled={instrumental}
               className="font-mono text-sm"
             />
+            <p className="text-xs text-muted-foreground" data-testid="writer-note">
+              {lyricsAvailable ? (
+                <>
+                  Lyric writer: {writerLabel}.{" "}
+                  {writerIsRemote ? "Your description is sent to that service. " : ""}
+                </>
+              ) : (
+                "No lyric writer is set up — leave this empty and the engine writes its own, or "
+              )}
+              <Link href="/settings" className="underline underline-offset-2">
+                {lyricsAvailable ? "Change" : "choose a lyric writer"}
+              </Link>
+              {lyricsAvailable ? "" : "."}
+            </p>
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="style-tags">Style tags</Label>
+            <FieldLabel
+              htmlFor="style-tags"
+              tip="Extra words that steer the sound — genres, moods, instruments, the kind of voice. Separate them with commas."
+            >
+              Style words
+            </FieldLabel>
             <Input
               id="style-tags"
               value={styleTags}
@@ -336,12 +440,22 @@ export function CreateForm() {
 
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bpm">BPM</Label>
-              <Input id="bpm" type="number" min={30} max={300} value={bpm} placeholder="Auto"
+              <FieldLabel
+                htmlFor="bpm"
+                tip="How fast the song is, in beats per minute. Around 70 is slow, 120 is a dance pulse, 170 is frantic. Leave empty to let the engine choose."
+              >
+                Tempo (BPM)
+              </FieldLabel>
+              <Input id="bpm" type="number" inputMode="numeric" min={30} max={300} value={bpm} placeholder="Auto"
                 onChange={(e) => setBpm(e.target.value)} />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="key-scale">Key</Label>
+              <FieldLabel
+                htmlFor="key-scale"
+                tip="The musical key. Major keys tend to sound bright, minor keys darker. Useful when the song has to fit with something you already have."
+              >
+                Key
+              </FieldLabel>
               <Select value={keyScale} onValueChange={setKeyScale}>
                 <SelectTrigger id="key-scale"><SelectValue /></SelectTrigger>
                 <SelectContent className="max-h-64">
@@ -353,28 +467,37 @@ export function CreateForm() {
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="time-signature">Time signature</Label>
+              <FieldLabel
+                htmlFor="time-signature"
+                tip="How the beats are grouped. 4/4 is most pop, rock and electronic music; 3/4 is a waltz; 6/8 has a rolling, swaying feel."
+              >
+                Time signature
+              </FieldLabel>
               <Select value={timeSignature} onValueChange={setTimeSignature}>
                 <SelectTrigger id="time-signature"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="auto">Auto</SelectItem>
-                  <SelectItem value="2">2/4</SelectItem>
-                  <SelectItem value="3">3/4</SelectItem>
-                  <SelectItem value="4">4/4</SelectItem>
-                  <SelectItem value="6">6/8</SelectItem>
+                  {TIME_SIGNATURES.map((t) => (
+                    <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="seed">Seed</Label>
-              <Input id="seed" type="number" min={0} value={seed} placeholder="Random"
+              <FieldLabel
+                htmlFor="seed"
+                tip="A number that pins down the randomness. The same seed with the same settings gives the same song again. Leave empty for something new every time."
+              >
+                Seed
+              </FieldLabel>
+              <Input id="seed" type="number" inputMode="numeric" min={0} value={seed} placeholder="Random"
                 onChange={(e) => setSeed(e.target.value)} />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="duration-advanced">Duration</Label>
+              <FieldLabel htmlFor="duration-advanced" tip={LENGTH_TIP}>Length</FieldLabel>
               <Select value={duration} onValueChange={setDuration}>
                 <SelectTrigger id="duration-advanced"><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -385,7 +508,7 @@ export function CreateForm() {
               </Select>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label id="variations-label-advanced">Variations</Label>
+              <FieldLabel id="variations-label-advanced" tip={TAKES_TIP}>Takes</FieldLabel>
               <div className="flex gap-1" role="group" aria-labelledby="variations-label-advanced">
                 {[1, 2, 3, 4].map((n) => (
                   <Button key={n} variant={variations === n ? "default" : "outline"} size="sm"
@@ -402,19 +525,52 @@ export function CreateForm() {
       {/* Forge */}
       {healthError && (
         <p className="text-center text-sm text-destructive" data-testid="app-unreachable">
-          Cannot reach the Wavesmith API — run <code className="rounded bg-muted px-1">./scripts/dev.sh</code>{" "}
-          and open <code className="rounded bg-muted px-1">http://127.0.0.1:3000</code>.
+          Wavesmith has stopped responding. Quit it and start it again.
         </p>
       )}
       <Button
         size="lg"
         data-testid="forge"
-        className="h-12 text-base font-semibold"
+        className="ws-cta h-12 text-base font-semibold"
         disabled={!canForge}
         onClick={() => forgeMutation.mutate(buildParams())}
       >
         {forgeMutation.isPending ? "Starting…" : "Forge"}
       </Button>
+      {!prompt.trim() ? (
+        <p className="-mt-3 text-center text-xs text-muted-foreground">
+          Describe a song or pick a starting point above, then press Forge.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+const LENGTH_TIP =
+  "How long the song should be. Longer songs take longer to make. “Let the engine decide” picks a length that suits the lyrics.";
+const TAKES_TIP =
+  "How many versions to make in one go. Each take is a different performance of the same idea, so you can keep the one you like.";
+const LYRICS_TIP =
+  "The words to sing, exactly as you write them. Mark sections on their own line — [Verse], [Chorus], [Bridge] — so the engine knows the shape of the song. Leave empty and the engine writes lyrics itself.";
+
+/** A field label with its "?" hint beside it. */
+function FieldLabel({
+  htmlFor,
+  id,
+  tip,
+  children,
+}: {
+  htmlFor?: string;
+  id?: string;
+  tip: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-1">
+      <Label htmlFor={htmlFor} id={id}>
+        {children}
+      </Label>
+      <InfoTip label={`About ${typeof children === "string" ? children.toLowerCase() : "this setting"}`}>{tip}</InfoTip>
     </div>
   );
 }

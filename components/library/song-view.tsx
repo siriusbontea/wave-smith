@@ -1,16 +1,19 @@
 /**
  * components/library/song-view.tsx — full song view (spec §9.3).
- * Waveform, metadata editor, plain lyrics, downloads, stems, delete.
+ * Waveform, details editor (with title suggestions from the lyric writer),
+ * lyrics, downloads, stems, MIDI, delete. Wording is for musicians: what a
+ * button gives you, not which program produces it.
  */
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Pause, Play, Trash2 } from "lucide-react";
+import { Download, Pause, Play, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CoverArt } from "@/components/cover-art";
+import { InfoTip } from "@/components/info-tip";
 import { Waveform } from "@/components/waveform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +22,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import {
   deleteSong,
+  fetchHealth,
   fetchJobs,
   fetchSong,
   forgeMidi,
@@ -29,8 +33,10 @@ import {
   type MidiView,
   type SongView,
 } from "@/lib/client/api";
+import { suggestTitles } from "@/lib/client/providers";
 import { usePlayer } from "@/lib/audio/store";
 import { formatDate, formatTime } from "@/lib/format";
+import { TIME_SIGNATURES } from "@/lib/music";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const MIDI_SOURCES = ["master", "vocals", "drums", "bass", "other"] as const;
@@ -41,7 +47,7 @@ function JobProgress({ job, label }: { job: JobView; label: string }) {
   return (
     <div className="mt-3 flex flex-col gap-1.5" data-testid={`${label}-job-progress`}>
       {job.status === "queued" ? (
-        <p className="text-sm text-muted-foreground">Queued — waiting for other jobs to finish…</p>
+        <p className="text-sm text-muted-foreground">Waiting in line — Wavesmith does one thing at a time…</p>
       ) : (
         <>
           <div className="flex items-center justify-between gap-4 text-sm">
@@ -59,7 +65,8 @@ function JobProgress({ job, label }: { job: JobView; label: string }) {
           </div>
           {pct < 20 ? (
             <p className="text-xs text-muted-foreground">
-              CPU work — progress updates in bursts; long songs can take a few minutes.
+              This can take a few minutes for a long song, and the bar moves in jumps. You can keep
+              listening meanwhile.
             </p>
           ) : null}
         </>
@@ -91,19 +98,43 @@ export function SongView({ id }: { id: string }) {
   const [keyScale, setKeyScale] = useState("");
   const [timeSig, setTimeSig] = useState<string>("");
   const [midiSource, setMidiSource] = useState<MidiSource>("master");
+  const [titleIdeas, setTitleIdeas] = useState<string[]>([]);
 
-  useEffect(() => {
-    if (!song) return;
+  // Title suggestions need a lyric writer; the button is hidden without one.
+  const { data: health } = useQuery({
+    queryKey: ["health"],
+    queryFn: ({ signal }) => fetchHealth(signal),
+    staleTime: 10_000,
+  });
+  const writerAvailable = health?.lyrics.available ?? false;
+  const titlesMutation = useMutation({
+    mutationFn: () => suggestTitles(song!.prompt, lyrics.trim() ? lyrics : undefined),
+    onSuccess: (ideas) => setTitleIdeas(ideas),
+    onError: (err) => toast.error("Couldn't suggest titles", { description: err.message }),
+  });
+
+  // Fill the editor whenever a new copy of the song arrives (first load, or a
+  // refetch after saving). Done during render — React's documented pattern for
+  // resetting state when incoming data changes — rather than in an effect,
+  // which would paint the stale values once before correcting them.
+  const [filledFrom, setFilledFrom] = useState<typeof song>(undefined);
+  if (song && filledFrom !== song) {
+    setFilledFrom(song);
     setTitle(song.title);
     setLyrics(song.lyrics ?? "");
     setBpm(song.bpm != null ? String(song.bpm) : "");
     setKeyScale(song.keyScale ?? "");
     setTimeSig(song.timeSignature ?? "");
-  }, [song]);
+  }
 
-  // Stage this song in the shared player without autoplay (waveform binds here).
+  // Stage this song in the shared player without autoplay, so Play and the
+  // waveform are ready — unless a DIFFERENT song is playing right now. Opening
+  // a page to read lyrics or grab a download must not cut the music off; the
+  // waveform shows a preview instead and Play switches songs.
   useEffect(() => {
     if (!song) return;
+    const player = usePlayer.getState();
+    if (player.isPlaying && player.current && player.current.id !== song.id) return;
     load(
       {
         id: song.id,
@@ -130,7 +161,7 @@ export function SongView({ id }: { id: string }) {
       void queryClient.invalidateQueries({ queryKey: ["songs"] });
       toast.success("Saved");
     },
-    onError: (err) => toast.error("Save failed", { description: err.message }),
+    onError: (err) => toast.error("Couldn't save your changes", { description: err.message }),
   });
 
   const deleteMutation = useMutation({
@@ -140,20 +171,20 @@ export function SongView({ id }: { id: string }) {
       router.push("/library");
       toast.success("Song deleted");
     },
-    onError: (err) => toast.error("Delete failed", { description: err.message }),
+    onError: (err) => toast.error("Couldn't delete the song", { description: err.message }),
   });
 
   const stemsMutation = useMutation({
     mutationFn: () => forgeStems(id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      toast.success("Stem separation queued", {
-        description: "This may take a few minutes on CPU. Playback can continue.",
+      toast.success("Splitting into stems", {
+        description: "This takes a few minutes. You can keep listening.",
       });
     },
     onError: (err) => {
       if (isAbortError(err)) return;
-      toast.error("Could not start stems", { description: err.message });
+      toast.error("Couldn't start splitting into stems", { description: err.message });
     },
   });
 
@@ -182,13 +213,13 @@ export function SongView({ id }: { id: string }) {
     mutationFn: (source: MidiSource) => forgeMidi(id, source),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      toast.success("MIDI transcription queued", {
-        description: "Approximate notes via Basic Pitch — CPU only, playback can continue.",
+      toast.success("Working out the notes", {
+        description: "This takes a minute or two. You can keep listening.",
       });
     },
     onError: (err) => {
       if (isAbortError(err)) return;
-      toast.error("Could not start MIDI", { description: err.message });
+      toast.error("Couldn't start the MIDI export", { description: err.message });
     },
   });
 
@@ -228,7 +259,7 @@ export function SongView({ id }: { id: string }) {
           <h1 className="text-2xl font-semibold tracking-tight">{song.title}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {song.durationS ? formatTime(song.durationS) : "—"} · {formatDate(song.createdAt)}
-            {song.bpm ? ` · ${song.bpm} bpm` : ""}
+            {song.bpm ? ` · ${song.bpm} BPM` : ""}
             {song.keyScale ? ` · ${song.keyScale}` : ""}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
@@ -246,23 +277,43 @@ export function SongView({ id }: { id: string }) {
               {isCurrent && isPlaying ? "Pause" : "Play"}
             </Button>
             <a href={`/api/songs/${song.id}/download?format=wav`} download>
-              <Button variant="outline" data-testid="download-wav">
+              <Button variant="outline" data-testid="download-wav" title="Full quality — best for editing and mixing">
                 <Download className="size-4" /> WAV
               </Button>
             </a>
             <a href={`/api/songs/${song.id}/download?format=mp3`} download>
-              <Button variant="outline" data-testid="download-mp3">
+              <Button variant="outline" data-testid="download-mp3" title="Smaller file — best for sharing">
                 <Download className="size-4" /> MP3
               </Button>
             </a>
+            <InfoTip label="About download formats">
+              WAV is full quality and large — use it for editing and mixing. MP3 is much smaller and plays
+              everywhere — use it for sharing.
+            </InfoTip>
           </div>
         </div>
       </div>
 
-      <Waveform songId={song.id} />
+      <div className="flex flex-col gap-2">
+        <Waveform
+          song={{
+            id: song.id,
+            title: song.title,
+            artSeed: song.artSeed,
+            audioPath: song.audioPath,
+            durationS: song.durationS,
+          }}
+        />
+        {current && !isCurrent ? (
+          <p className="text-xs text-muted-foreground" data-testid="other-song-playing">
+            {isPlaying ? "Now playing" : "In the player"}: {current.title}. Press Play, or click the
+            waveform, to switch to this song.
+          </p>
+        ) : null}
+      </div>
 
       <div className="flex items-center gap-4">
-        <Label className="shrink-0 text-sm">Speed</Label>
+        <Label className="shrink-0 text-sm">Playback speed</Label>
         <Select
           value={String(playbackRate)}
           onValueChange={(v) => setRate(Number(v))}
@@ -280,19 +331,47 @@ export function SongView({ id }: { id: string }) {
         </Select>
       </div>
 
-      <section className="grid gap-4 rounded-xl border bg-card p-4">
-        <h2 className="font-medium">Metadata</h2>
+      <section className="grid gap-4 ws-surface rounded-xl border bg-card p-4">
+        <div>
+          <h2 className="font-medium">Song details</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Notes about this song for your own reference. Changing them does not change the audio.
+          </p>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="grid gap-1.5">
-            <Label htmlFor="title">Title</Label>
+          <div className="grid gap-1.5 sm:col-span-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="title">Title</Label>
+              {writerAvailable ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="suggest-titles"
+                  disabled={titlesMutation.isPending}
+                  onClick={() => titlesMutation.mutate()}
+                >
+                  <Sparkles className="size-4" aria-hidden />
+                  {titlesMutation.isPending ? "Thinking…" : "Suggest titles"}
+                </Button>
+              ) : null}
+            </div>
             <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} />
+            {titleIdeas.length > 0 ? (
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Suggested titles" data-testid="title-ideas">
+                {titleIdeas.map((idea) => (
+                  <Button key={idea} variant="secondary" size="sm" onClick={() => setTitle(idea)}>
+                    {idea}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="bpm">BPM</Label>
-            <Input id="bpm" type="number" value={bpm} onChange={(e) => setBpm(e.target.value)} />
+            <Label htmlFor="bpm">Tempo (BPM)</Label>
+            <Input id="bpm" type="number" inputMode="numeric" value={bpm} onChange={(e) => setBpm(e.target.value)} />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="key">Key / scale</Label>
+            <Label htmlFor="key">Key</Label>
             <Input id="key" value={keyScale} onChange={(e) => setKeyScale(e.target.value)} />
           </div>
           <div className="grid gap-1.5">
@@ -301,8 +380,8 @@ export function SongView({ id }: { id: string }) {
               <SelectTrigger id="time"><SelectValue placeholder="—" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">—</SelectItem>
-                {(["2", "3", "4", "6"] as const).map((t) => (
-                  <SelectItem key={t} value={t}>{t}/4</SelectItem>
+                {TIME_SIGNATURES.map((t) => (
+                  <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -319,7 +398,7 @@ export function SongView({ id }: { id: string }) {
             className="font-mono text-sm"
           />
           {song.lrc ? (
-            <p className="text-xs text-muted-foreground">Synced lyrics available (LRC).</p>
+            <p className="text-xs text-muted-foreground">Timed lyrics are saved with this song.</p>
           ) : null}
         </div>
         <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
@@ -327,10 +406,11 @@ export function SongView({ id }: { id: string }) {
         </Button>
       </section>
 
-      <section className="rounded-xl border bg-card p-4" data-testid="stems-section">
+      <section className="ws-surface rounded-xl border bg-card p-4" data-testid="stems-section">
         <h2 className="font-medium">Stems</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Separate into vocals, drums, bass, and other (Demucs on CPU — may take a few minutes).
+          Split this song into four separate tracks — vocals, drums, bass and everything else — to remix
+          it or bring the parts into your music software. Takes a few minutes.
         </p>
         {stemsJob ? <JobProgress job={stemsJob} label="stems" /> : null}
         {stemsReady ? (
@@ -345,7 +425,7 @@ export function SongView({ id }: { id: string }) {
             </div>
             <a href={`/api/songs/${song.id}/stems/download`} download>
               <Button variant="outline" data-testid="download-stems-zip">
-                <Download className="size-4" /> Download stems ZIP
+                <Download className="size-4" /> Download all four stems
               </Button>
             </a>
           </div>
@@ -356,18 +436,17 @@ export function SongView({ id }: { id: string }) {
             onClick={() => stemsMutation.mutate()}
             disabled={stemsMutation.isPending || !!stemsJob}
           >
-            {stemsJob ? "Separating…" : "Generate stems"}
+            {stemsJob ? "Splitting…" : "Split into stems"}
           </Button>
         )}
       </section>
 
-      <section className="rounded-xl border bg-card p-4" data-testid="midi-section">
+      <section className="ws-surface rounded-xl border bg-card p-4" data-testid="midi-section">
         <h2 className="font-medium">MIDI</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Transcribe audio to an approximate MIDI file (Spotify Basic Pitch on CPU). Stems often
-          transcribe cleaner than the full mix. Files are saved under{" "}
-          <code className="rounded bg-muted px-1 py-0.5 text-xs">data/audio/&lt;song-id&gt;/midi/</code>{" "}
-          — see Settings → Storage for the full path on your machine.
+          Turn the audio into notes you can open in your music software and play with any instrument. The
+          notes are a good starting point rather than a perfect score — a single stem (bass or vocals) comes
+          out cleaner than the full song.
         </p>
         {midiJob ? (
           <JobProgress
@@ -377,7 +456,7 @@ export function SongView({ id }: { id: string }) {
         ) : null}
         {midiJob?.midiSource && midiJob.midiSource !== midiSource ? (
           <p className="mt-2 text-xs text-muted-foreground">
-            Transcribing <span className="capitalize">{midiJob.midiSource === "master" ? "full mix" : midiJob.midiSource}</span>…
+            Working on the <span className="capitalize">{midiJob.midiSource === "master" ? "full song" : midiJob.midiSource}</span>…
           </p>
         ) : null}
         {(song.midi?.length ?? 0) > 0 ? (
@@ -385,8 +464,7 @@ export function SongView({ id }: { id: string }) {
             {song.midi!.map((m: MidiView) => (
               <li key={m.id} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
                 <div className="min-w-0">
-                  <span className="capitalize text-sm">{m.source === "master" ? "Full mix" : m.source}</span>
-                  <p className="truncate font-mono text-xs text-muted-foreground">{m.path}</p>
+                  <span className="capitalize text-sm">{m.source === "master" ? "Full song" : m.source}</span>
                 </div>
                 <a href={`/api/audio/${m.path}`} download>
                   <Button variant="outline" size="sm" data-testid={`download-midi-${m.source}`}>
@@ -399,13 +477,13 @@ export function SongView({ id }: { id: string }) {
         ) : null}
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Select value={midiSource} onValueChange={(v) => setMidiSource(v as MidiSource)}>
-            <SelectTrigger className="w-36" aria-label="MIDI source" data-testid="midi-source-select">
+            <SelectTrigger className="w-36" aria-label="Which part to turn into MIDI" data-testid="midi-source-select">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {midiSourceOptions.map((s) => (
                 <SelectItem key={s} value={s}>
-                  {s === "master" ? "Full mix" : s.charAt(0).toUpperCase() + s.slice(1)}
+                  {s === "master" ? "Full song" : s.charAt(0).toUpperCase() + s.slice(1)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -416,31 +494,36 @@ export function SongView({ id }: { id: string }) {
             disabled={midiMutation.isPending || !!midiJob}
           >
             {midiJob && midiJob.midiSource === midiSource
-              ? "Transcribing…"
+              ? "Working…"
               : midiJob
-                ? "Transcribing other source…"
+                ? "Busy with another part…"
                 : midiBySource.get(midiSource)
-                  ? "Re-transcribe to MIDI"
-                  : "Transcribe to MIDI"}
+                  ? "Export MIDI again"
+                  : "Export MIDI"}
           </Button>
+          {!stemsReady ? (
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+              Split the song into stems first to export one part at a time.
+            </p>
+          ) : null}
         </div>
       </section>
 
       <div className="flex items-center justify-between border-t pt-6">
         <Link href="/library" className="text-sm text-muted-foreground hover:text-foreground">
-          ← Back to library
+          ← Back to Library
         </Link>
         <Button
           variant="destructive"
           size="sm"
           data-testid="delete-song"
           onClick={() => {
-            if (window.confirm(`Delete "${song.title}"? This cannot be undone.`)) {
+            if (window.confirm(`Delete “${song.title}” and its stems and MIDI? This cannot be undone.`)) {
               deleteMutation.mutate();
             }
           }}
         >
-          <Trash2 className="size-4" /> Delete
+          <Trash2 className="size-4" /> Delete song
         </Button>
       </div>
     </div>

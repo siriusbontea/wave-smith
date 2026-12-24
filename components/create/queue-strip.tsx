@@ -41,16 +41,16 @@ export function QueueStrip() {
       if (job.status === "succeeded") {
         if (job.type === "generate" && job.result && "songIds" in job.result) {
           const count = job.result.songIds.length;
-          toast.success(`Forged ${count} ${count === 1 ? "take" : "takes"}`, {
+          toast.success(`${count} ${count === 1 ? "take is" : "takes are"} ready`, {
             action: { label: "Open in Library", onClick: () => (window.location.href = "/library") },
           });
         } else if (job.type === "stems") {
-          toast.success("Stems ready");
+          toast.success("Stems are ready", { description: "Open the song to download them." });
         } else if (job.type === "midi") {
-          toast.success("MIDI ready");
+          toast.success("MIDI is ready", { description: "Open the song to download it." });
         }
       } else {
-        toast.error("Forge failed", { description: job.error ?? undefined });
+        toast.error("That didn't work", { description: job.error ?? undefined });
       }
     }
   }, [jobs]);
@@ -86,10 +86,10 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
   return (
     <div
       data-testid={`job-${job.status}`}
-      className="rounded-lg border bg-card px-4 py-3 text-sm"
+      className="ws-surface rounded-lg border bg-card px-4 py-3 text-sm"
     >
       {job.status === "queued" && (
-        <span className="text-muted-foreground">Queued (position {queuePosition})…</span>
+        <span className="text-muted-foreground">Waiting in line (number {queuePosition})…</span>
       )}
       {job.status === "running" && (
         <div className="flex flex-col gap-1.5">
@@ -113,13 +113,13 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
         </span>
       )}
       {job.status === "succeeded" && job.type === "stems" && (
-        <span>Stems separated — open the song to download.</span>
+        <span>Stems are ready — open the song to download them.</span>
       )}
       {job.status === "succeeded" && job.type === "midi" && (
-        <span>MIDI transcribed — open the song to download.</span>
+        <span>MIDI is ready — open the song to download it.</span>
       )}
       {job.status === "failed" && (
-        <span className="text-destructive">{job.error ?? "Forge failed"}</span>
+        <span className="text-destructive">{job.error ?? "That didn't work — try again."}</span>
       )}
     </div>
   );
