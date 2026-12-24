@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/setup-ui.sh — temporary page while setup.sh is downloading models.
-# start | stop. The dev server binds 127.0.0.1 only and is not the production app.
+# start | stop | status. status exits with 0 when the page is ours and running, 1 when it is
+# not, and 2 when that cannot be proven. The dev server binds 127.0.0.1 only and is not the production app.
 # A pid file is trusted only when the command and the start time still match.
 set -euo pipefail
 
@@ -15,11 +16,14 @@ fi
 PIDFILE="$STATE/setup-ui.pid"
 LOG="$STATE/setup-ui.log"
 
+# Linux: this boot and the ticks since it. The clock can be corrected without changing either.
+# With "clock" as $2, the start of this boot by the clock instead, as older records have it.
 process_started() {
-  local pid="$1" stat="" btime="" ticks=""
+  local pid="$1" stat="" boot="" ticks=""
   if [[ -r "/proc/${pid}/stat" && -r /proc/stat ]]; then
     stat="$(cat "/proc/${pid}/stat")"
-    btime="$(awk '/^btime / { print $2; exit }' /proc/stat)"
+    if [[ "${2:-}" != "clock" ]]; then boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"; fi
+    if [[ -z "$boot" ]]; then boot="$(awk '/^btime / { print $2; exit }' /proc/stat)"; fi
     ticks="$(awk '
       {
         n = 0
@@ -35,8 +39,8 @@ process_started() {
         print f[20]
       }
     ' <<<"$stat")"
-    if [[ "$btime" =~ ^[0-9]+$ && "$ticks" =~ ^[0-9]+$ ]]; then
-      printf '%s:%s\n' "$btime" "$ticks"
+    if [[ "$boot" =~ ^[0-9a-f-]+$ && "$ticks" =~ ^[0-9]+$ ]]; then
+      printf '%s:%s\n' "$boot" "$ticks"
       return
     fi
   fi
@@ -61,6 +65,8 @@ process_exe() {
   local exe=""
   if [[ -L "/proc/$1/exe" ]]; then
     exe="$(readlink "/proc/$1/exe" 2>/dev/null || true)"
+    # The kernel adds this when an update replaced the program while it runs.
+    exe="${exe% (deleted)}"
   fi
   if [[ -z "$exe" ]]; then
     exe="$(LC_ALL=C ps -o comm= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -85,7 +91,7 @@ has_dev_server() {
 
 exe_is_dev_server() {
   case "$1" in
-    pnpm|node|bash|sh|dash) return 0 ;;
+    pnpm|node|nodejs|node-[0-9]*|bash|sh|dash) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -114,9 +120,23 @@ could_be_zone_offset() {
   [[ $((gap % 900)) -eq 0 && "$gap" -ge -43200 && "$gap" -le 50400 ]]
 }
 
+# It says what our dev server says, but the record cannot prove it: the clock was corrected since an
+# older record was written, or the program behind it is not one we know (an emulator).
+is_unproven_on_linux() {
+  local now=""
+  [[ "$PID_VALUE" =~ ^[0-9]+$ && -r "/proc/${PID_VALUE}/stat" ]] || return 1
+  has_dev_server "$(process_command "$PID_VALUE")" || return 1
+  now="$(process_started "$PID_VALUE")"
+  [[ "$STARTED_VALUE" == "$now" ]] || [[ "$STARTED_VALUE" =~ ^[0-9]+:[0-9]+$ && "${STARTED_VALUE#*:}" == "${now#*:}" ]]
+}
+
 # The zone changed since an older record was written. It proves nothing either way:
 # do not signal the process, and do not throw the record away.
 stop_if_unproven() {
+  if is_unproven_on_linux; then
+    printf 'A setup screen may still be running (process %s), but it is not certain that it is the one of Wavesmith, so it was left alone.\nFix: if you know that it is, end it: kill %s\nOr restart this computer.\n' "$PID_VALUE" "$PID_VALUE" >&2
+    exit 1
+  fi
   is_zoneless "$STARTED_VALUE" || return 0
   [[ "$PID_VALUE" =~ ^[0-9]+$ ]] || return 0
   is_dev_server "$PID_VALUE" || return 0
@@ -135,6 +155,8 @@ is_ours() {
   now_cmd="$(process_command "$pid")"
   if is_zoneless "$started" && [[ ! -r "/proc/${pid}/stat" ]]; then
     now_started="$(started_in_zone "$pid")"
+  elif [[ "$started" =~ ^[0-9]+:[0-9]+$ ]]; then
+    now_started="$(process_started "$pid" clock)"
   fi
   [[ -n "$now_started" && "$now_started" == "$started" ]] || return 1
   is_dev_server "$pid" || return 1
@@ -173,9 +195,24 @@ write_pid() {
   mv "$tmp" "$PIDFILE"
 }
 
+# The next page, or Wavesmith itself, needs the port. The number of a group is not given to
+# another one while a process is left in it, so what is still there after 10 seconds is ours.
+wait_for_group() {
+  local tries=0
+  while kill -0 -- -"$1" 2>/dev/null; do
+    if [[ "$tries" -ge 50 ]]; then
+      kill -KILL -- -"$1" 2>/dev/null || true
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 0.2
+  done
+}
+
 stop_ui() {
   if read_record && is_ours "$PID_VALUE" "$STARTED_VALUE" "$COMMAND_VALUE"; then
     kill -TERM -- -"$PID_VALUE" 2>/dev/null || kill -TERM "$PID_VALUE" 2>/dev/null || true
+    wait_for_group "$PID_VALUE"
   else
     stop_if_unproven
   fi
@@ -187,6 +224,13 @@ if [[ "$ACTION" == "stop" ]]; then
   exit 0
 fi
 
+if [[ "$ACTION" == "status" ]]; then
+  read_record || exit 1
+  if is_ours "$PID_VALUE" "$STARTED_VALUE" "$COMMAND_VALUE"; then exit 0; fi
+  (stop_if_unproven) || exit 2
+  exit 1
+fi
+
 mkdir -p "$STATE"
 if read_record && is_ours "$PID_VALUE" "$STARTED_VALUE" "$COMMAND_VALUE"; then
   printf 'Setup screen is already running.\n'
@@ -194,6 +238,13 @@ if read_record && is_ours "$PID_VALUE" "$STARTED_VALUE" "$COMMAND_VALUE"; then
 fi
 stop_if_unproven
 rm -f "$PIDFILE"
+
+if [[ -d "${HOME}/.local/share/wavesmith/bin" ]]; then
+  export PATH="${HOME}/.local/share/wavesmith/bin:${PATH}"
+fi
+# shellcheck source=scripts/use-node.sh
+source "$ROOT/scripts/use-node.sh"
+wavesmith_need_node "$ROOT" || exit 1
 
 cd "$ROOT"
 set -m

@@ -24,6 +24,8 @@ export interface CliIo {
   readText(path: string): string | null;
   writeText(path: string, data: string): void;
   remove(path: string): void;
+  /** False when something is left in the folder. It then stays. */
+  removeIfEmpty(folder: string): boolean;
   exists(path: string): boolean;
   pidAlive(pid: number): boolean;
   /** Command line and start time, or null when the pid is gone. Not a kill -0 check. */
@@ -33,10 +35,18 @@ export interface CliIo {
   releaseStartLock(): void;
   waitUntilListening(port: number, budgetMs: number): Promise<boolean>;
   listenAddresses(port: number): string[];
+  /**
+   * The temporary page of an installation (scripts/setup-ui.sh), which knows how to
+   * tell its own from another program. "unproven": that script said why, and left it alone.
+   */
+  setupPage(): "open" | "none" | "unproven";
+  closeSetupPage(): void;
   diskFreeBytes(): number;
   command(name: string): CommandProbe;
   engineHealthy(): Promise<boolean>;
   weightsPresent(): boolean;
+  /** The program that keeps the song library loads with the Node that runs the app. */
+  libraryLoads(): boolean;
   /** The hosted music engine selected in Settings, or null for this computer. */
   hostedEngine(): HostedChoice | null;
   buildPresent(): boolean;
@@ -46,7 +56,8 @@ export interface CliIo {
   signal(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
   openUrl(url: string): void;
   isTty(): boolean;
-  prompt(question: string): string;
+  /** Waits for a line. Null when there is no answer: the input ended, or could not be read, which is then said. */
+  prompt(question: string): string | null;
   sleep(ms: number): void;
   logText(): string | null;
   followLogs(): void;

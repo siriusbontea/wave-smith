@@ -9,10 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
-import { PARTS_SETUP } from "@/lib/setup-hints";
 import { startProgram } from "@/cli/start-program";
 
-export { PARTS_SETUP };
 export const STEM_NAMES = ["vocals", "drums", "bass", "other"] as const;
 export type StemName = (typeof STEM_NAMES)[number];
 

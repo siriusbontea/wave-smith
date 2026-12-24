@@ -21,7 +21,9 @@ import { getLyricsClient } from "@/lib/lyrics";
 import type { ServiceSummary } from "@/lib/providers/service";
 import { env } from "@/lib/env";
 import { engineInstalled } from "@/lib/engine/paths";
-import { BASE_DIT_MODEL, BASE_MODEL_SETUP, baseModelOnDisk } from "@/lib/engine/base-model";
+import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
+import { setupHint } from "@/lib/setup-hints";
+import { setupCommand } from "@/lib/setup/setup-command";
 
 export const dynamic = "force-dynamic"; // health must never be statically cached
 
@@ -100,6 +102,8 @@ export async function GET(req?: Request) {
     }
   }
 
+  // Names the install folder, so only for the computer itself.
+  const installer = req && classifyRequest(req) === "mac" ? setupCommand() : null;
   const body = {
     app: "ok",
     version: "0.1.0",
@@ -125,8 +129,9 @@ export async function GET(req?: Request) {
           ? "Demo mode plays one short sample. Edits do not change that audio."
           : baseModelOnDisk()
             ? "Base weights are on disk. Extend loads them in place of turbo, then restores turbo."
-            : BASE_MODEL_SETUP,
+            : setupHint(installer),
     },
+    setupCommand: installer,
     phone: { enabled: phoneOn, listening: phoneOn && phoneGatewayListening() },
     timestamp: Date.now(),
   };

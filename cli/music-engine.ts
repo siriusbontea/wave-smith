@@ -8,7 +8,7 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { childEnv } from "./envfile.ts";
+import { childEnv, type EnvText } from "./envfile.ts";
 
 export interface HostedChoice {
   name: string;
@@ -41,7 +41,7 @@ function selected(dbPath: string): string | null {
 export function readHostedChoice(
   root: string,
   processEnv: Record<string, string | undefined>,
-  envText: string | null,
+  envText: EnvText,
 ): HostedChoice | null {
   const env = childEnv(envText, processEnv);
   if (env.MOCK_ENGINE === "1" || env.MOCK_ENGINE?.toLowerCase() === "true") return null;

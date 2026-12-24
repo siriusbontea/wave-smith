@@ -22,7 +22,7 @@ import { useHeldSubmit } from "@/lib/client/use-held-submit";
 import { formatTime } from "@/lib/format";
 import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { detectLyricsLanguage, VOCAL_LANGUAGE_LABELS, VOCAL_LANGUAGES, type VocalLanguage } from "@/lib/lyrics/language";
-import { ALIGNER_SETUP } from "@/lib/setup-hints";
+import { setupHint } from "@/lib/setup-hints";
 import type { LyricTimings } from "@/lib/lyrics/timings";
 import { replaceSectionBody, sectionsForTimeline } from "@/lib/songs/sections";
 
@@ -231,7 +231,7 @@ export function SectionEditor({
       </div>
       <details className="mt-2 text-sm text-muted-foreground">
         <summary className="cursor-pointer">If timing is not set up</summary>
-        <p className="mt-1">{ALIGNER_SETUP}</p>
+        <p className="mt-1 break-words">{setupHint(health?.setupCommand)}</p>
       </details>
       {alignJob ? <EditProgress job={alignJob} /> : null}
       {active ? <EditProgress job={active} /> : null}
@@ -389,11 +389,8 @@ export function SectionEditor({
           <div className="mt-2 text-sm" role="status">
             <p>Making it longer needs an extra download. Ask whoever set up Wavesmith to finish setup.</p>
             <details className="mt-1 text-muted-foreground">
-              <summary className="cursor-pointer">Setup command</summary>
-              <p className="mt-1">
-                {health.extend?.hint ??
-                  "Run ./scripts/setup.sh, or from the engine folder: uv run acestep-download -m acestep-v15-base."}
-              </p>
+              <summary className="cursor-pointer">How to finish setup</summary>
+              <p className="mt-1 break-words">{health.extend?.hint ?? setupHint(health.setupCommand)}</p>
             </details>
           </div>
         ) : null}

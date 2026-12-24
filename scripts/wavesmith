@@ -11,30 +11,10 @@ while [[ -L "$SOURCE" ]]; do
 done
 ROOT="$(cd "$(dirname "$SOURCE")/.." && pwd)"
 
-export PATH="${HOME}/.local/bin:${PATH}"
-if [[ -d /opt/homebrew/bin ]]; then
-  export PATH="/opt/homebrew/bin:${PATH}"
-fi
-if [[ -d /usr/local/bin ]]; then
-  export PATH="/usr/local/bin:${PATH}"
-fi
-if [[ -d /opt/homebrew/opt/python@3.12/bin ]]; then
-  export PATH="/opt/homebrew/opt/python@3.12/bin:${PATH}"
-fi
-if [[ -d /usr/local/opt/python@3.12/bin ]]; then
-  export PATH="/usr/local/opt/python@3.12/bin:${PATH}"
-fi
-# Prefer the Node 22 keg without replacing another Node on the Mac.
-if [[ -x /opt/homebrew/opt/node@22/bin/node ]]; then
-  export PATH="/opt/homebrew/opt/node@22/bin:${PATH}"
-elif [[ -x /usr/local/opt/node@22/bin/node ]]; then
-  export PATH="/usr/local/opt/node@22/bin:${PATH}"
-fi
-
-if ! command -v node >/dev/null 2>&1; then
-  printf 'Node.js is not installed.\nFix: brew install node@22\n' >&2
-  exit 1
-fi
+# shellcheck source=scripts/use-node.sh
+source "$ROOT/scripts/use-node.sh"
+wavesmith_path
+wavesmith_need_node "$ROOT" || exit 1
 
 export WAVESMITH_ROOT="$ROOT"
 cd "$ROOT"

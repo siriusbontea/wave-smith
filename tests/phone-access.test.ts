@@ -12,6 +12,8 @@ import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { POST as importPOST } from "@/app/api/library/import/route";
 import { GET as settingsGET, PATCH as settingsPATCH } from "@/app/api/settings/route";
+import { GET as healthGET } from "@/app/api/health/route";
+import { GET as jobsGET } from "@/app/api/jobs/route";
 import { GET as phoneGET, POST as phonePOST } from "@/app/api/phone/route";
 import { db, schema } from "@/lib/db";
 import { AceStepClient } from "@/lib/engine/acestep";
@@ -30,6 +32,8 @@ import { installPeerStamp, peerIsLoopback, stampPeer } from "@/lib/phone/peer-st
 import { recheckNote } from "@/lib/phone/recheck-note";
 import { gatewaySecret } from "@/lib/phone/secret";
 import { phoneStatus } from "@/lib/phone/status";
+import { setupHint } from "@/lib/setup-hints";
+import { setupCommand } from "@/lib/setup/setup-command";
 import {
   currentInvite,
   deviceForToken,
@@ -563,6 +567,36 @@ describe("phone gateway", () => {
     expect(first.status).toBe(403);
     expect(second.status).toBe(403);
     expect(Date.now() - started).toBeGreaterThan(700);
+  });
+});
+
+describe("folders of this computer", () => {
+  it("a failed job tells a phone what happened, not where Wavesmith is installed", async () => {
+    const folder = process.cwd();
+    const error = `The file ${folder}/data/x.wav is missing. Then paste this line and press Return: ${setupCommand()}`;
+    const id = "phone-folder-job";
+    db.insert(schema.jobs).values({ id, type: "generate", status: "failed", payload: "{}", error, createdAt: Date.now() }).run();
+    const errorFor = async (req: Request) => {
+      const { jobs } = (await (await jobsGET(req)).json()) as { jobs: { id: string; error: string | null }[] };
+      return jobs.find((job) => job.id === id)?.error ?? "";
+    };
+    try {
+      expect(await errorFor(macRequest("http://127.0.0.1:3000/api/jobs"))).toBe(error);
+      const phone = await errorFor(phoneRequest("http://127.0.0.1:3000/api/jobs"));
+      expect(phone).toContain("x.wav is missing.");
+      expect(phone).toContain("./scripts/install.sh (on the computer, in Wavesmith's folder)");
+      for (const hidden of [folder, os.homedir(), path.basename(folder)]) expect(phone).not.toContain(hidden);
+    } finally {
+      db.delete(schema.jobs).where(eq(schema.jobs.id, id)).run();
+    }
+  });
+
+  it("only the computer is told the line that runs the installer again", async () => {
+    const lineFor = async (req: Request) => ((await (await healthGET(req)).json()) as { setupCommand: string | null }).setupCommand;
+    expect(await lineFor(macRequest("http://127.0.0.1:3000/api/health"))).toBe(setupCommand());
+    expect(await lineFor(phoneRequest("http://127.0.0.1:3000/api/health"))).toBeNull();
+    expect(setupHint(setupCommand()).endsWith(setupCommand())).toBe(true);
+    expect(setupHint(null)).not.toContain("/");
   });
 });
 

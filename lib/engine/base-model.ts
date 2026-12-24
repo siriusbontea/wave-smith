@@ -8,9 +8,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { env } from "@/lib/env";
-import { BASE_MODEL_SETUP } from "@/lib/setup-hints";
-
-export { BASE_MODEL_SETUP };
 
 export const TURBO_DIT_MODEL = "acestep-v15-turbo";
 export const BASE_DIT_MODEL = "acestep-v15-base";

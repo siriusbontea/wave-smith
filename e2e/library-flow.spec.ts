@@ -36,4 +36,12 @@ test("song view opens with waveform and metadata", async ({ page }) => {
   await expect(page.getByTestId("song-view")).toBeVisible();
   await expect(page.getByTestId("waveform")).toBeVisible();
   await expect(page.getByTestId("song-lyrics")).toBeVisible();
+
+  // What to do when a tool is missing is the installer line of the Guide, not one step of it.
+  const { setupCommand } = (await (await page.request.get("/api/health")).json()) as { setupCommand: string };
+  expect(setupCommand).toMatch(/ && \.\/scripts\/install\.sh$/);
+  const hints = page.locator("details p", { hasText: "Then paste this line and press Return: " });
+  await expect(hints).toHaveCount(3);
+  for (const hint of await hints.all()) await expect(hint).toContainText(setupCommand);
+  await expect(page.locator("main")).not.toContainText("setup.sh");
 });

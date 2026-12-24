@@ -11,7 +11,7 @@ Screenshots in this README are from demo mode. Playback is the bundled sample cl
 | **Verified platform** | macOS on Apple Silicon (M-series, 32 GB RAM tested) |
 | **License** | GNU GPL v3.0 ([LICENSE](LICENSE)) |
 | **Music engine** | [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) (separate upstream project, MIT), pinned v0.1.8 |
-| **Linux / NVIDIA** | [Documented only](docs/LINUX_CUDA.md) — not tested in this repo |
+| **Linux** | The installer, the app and the `wavesmith` command, tested in demo mode in an Ubuntu 24.04 container. The music engine and NVIDIA cards are [not tested](docs/LINUX_CUDA.md) |
 
 ---
 
@@ -91,7 +91,7 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 | Tool | Purpose |
 |------|---------|
 | [Homebrew](https://brew.sh) | Package manager on macOS |
-| **Node.js** 22+ (26 verified) | Next.js app |
+| **Node.js** 22.13+ (26 verified) | Next.js app |
 | **pnpm** | Node dependencies |
 | **uv** | Python tooling for engine + Demucs |
 | **ffmpeg** | MP3 encoding, media tooling |
@@ -108,7 +108,7 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 - Scripts, tests, docs, `public/demo-clip.mp3` (mock/demo audio)
 - `.env.example` — copy to `.env` on first setup
 
-**Not in git** (created by `scripts/setup.sh` on your machine):
+**Not in git** (created by the installer on your machine):
 
 | Path | Size (approx.) | What it is |
 |------|----------------|------------|
@@ -121,7 +121,7 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 
 ## Quickstart
 
-One line installs Homebrew if you need it, then Node 22 or newer, pnpm, uv, ffmpeg, Python 3.12, and git. It clones Wavesmith to `~/Wavesmith`, downloads the music models, and adds the `wavesmith` command.
+On Linux, see [Linux](#linux) below. On a Mac, one line installs Homebrew if you need it, then Node 22 or newer, pnpm, uv, ffmpeg, Python 3.12, and git. It clones Wavesmith to `~/Wavesmith`, downloads the music models, and adds the `wavesmith` command.
 
 The address is a commit, not the moving `main` branch. When `scripts/install.sh` changes, commit that change, then point this line at that commit in a follow-up that only updates the pin. The Homebrew installer inside the script has its own pinned commit; the note at the top of `scripts/install.sh` says how to bump that one.
 
@@ -147,11 +147,32 @@ Then:
 | `wavesmith status` | Say whether they are running |
 | `wavesmith open` | Open http://127.0.0.1:3000 |
 | `wavesmith update` | Stop the app if it is running, update, then start it again. Songs and `.env` stay |
-| `wavesmith doctor` | Check this Mac and print a fix for each problem |
+| `wavesmith doctor` | Check this computer and print a fix for each problem |
 | `wavesmith logs` | Show the recent log |
-| `wavesmith uninstall` | Remove the app. It asks before deleting songs or models |
+| `wavesmith uninstall` | Remove the app. It asks before deleting songs or models, and waits for your answer |
 
-The installer is safe to run again. It says what it is doing at each step.
+The installer is safe to run again, and it keeps your songs. It says what it is doing at each step. Stop Wavesmith first, then run it from the folder Wavesmith is in:
+
+```bash
+wavesmith stop
+cd ~/Wavesmith && ./scripts/install.sh
+```
+
+It works on the folder it is in, also when that folder came from a ZIP file; it can then not update it, and says so. If `WAVESMITH_HOME` is set, it works on that folder instead.
+
+### Linux
+
+Wavesmith has not made a song on Linux yet: the music engine was never run there. What you can use is **demo mode**, which shows every screen and plays the same short sample for every song. On Ubuntu:
+
+```bash
+sudo apt-get update && sudo apt-get install -y curl ca-certificates git
+git clone https://github.com/siriusbontea/wave-smith.git ~/Wavesmith
+cd ~/Wavesmith && ./scripts/install.sh --demo
+```
+
+Open a new terminal window and type `wavesmith start`. The commands in the table above work, except launch at login; the menu bar app is only for a Mac.
+
+These lines were tested in a new Ubuntu 24.04 container on an ARM processor. The installer brings its own Node, pnpm and, for the engine, uv. It needs no administrator rights once those packages are there. Other systems, what is checked, and how to try the engine: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md). Do not use the Mac line above on Linux. It is an older version of the installer that only knows the Mac.
 
 ### Menu bar
 
@@ -328,7 +349,7 @@ Open a song from the library.
 - **Extend** — continues the song with the base model’s `complete` task. Pick +15s or +30s and optional new section lyrics. Turbo is unloaded for that job (one model in memory), then loaded again. The first Extend after setup is slower: base uses 50 steps and classifier-free guidance.
 - **Time the lyrics** — places each sung line and word on the timeline so Regenerate cuts there. It uses a local Whisper aligner (`stable-ts`) on the vocal stem when you have one, otherwise the full mix. If the aligner is not installed, or the timings no longer match the text, cuts fall back to lyric-tag estimates.
 
-`./scripts/setup.sh` downloads `acestep-v15-base` (~4.7 GB, next to turbo) and creates `.venv-align`. If the base weights are missing, Extend explains how to finish setup and does not start the job. New songs still use turbo.
+The installer downloads `acestep-v15-base` (~4.7 GB, next to turbo) and creates `.venv-align`. If the base weights are missing, Extend explains how to finish setup and does not start the job. New songs still use turbo.
 
 **If extend does not actually get longer, the job fails** and nothing new is saved. The pinned engine sizes `complete` to the file you upload, so Wavesmith appends the requested silence and asks the base model to complete that tail. A result that is not longer is discarded.
 
@@ -400,13 +421,17 @@ This is normal after a start, and waiting does not clear it. Press **Forge**: th
 
 If it stays, run `wavesmith stop`, then `wavesmith start`. A song that was being made has to be forged again.
 
+### `wavesmith start` says that a setup page is still open
+
+An installation that did not finish leaves its page open on port 3000. `wavesmith stop` closes it. Then start Wavesmith, or run the installer again.
+
 ### Model download stalls
 
-See the direct-download fallback note in `docs/DECISIONS.md`. Re-run `./scripts/setup.sh` after fixing network/disk space.
+See the direct-download fallback note in `docs/DECISIONS.md`. After fixing the network or freeing disk space, type `wavesmith stop` and run the installer again: `cd ~/Wavesmith && ./scripts/install.sh`.
 
 ### Stems button fails
 
-Ensure Demucs installed: `demucs --help`. Re-run setup step or:
+Ensure Demucs installed: `demucs --help`. Run the installer again, or:
 
 ```bash
 uv tool install --python 3.12 --with "torchaudio<2.9" --with soundfile demucs==4.0.1
@@ -414,7 +439,7 @@ uv tool install --python 3.12 --with "torchaudio<2.9" --with soundfile demucs==4
 
 ### MIDI transcription fails
 
-Ensure Basic Pitch is installed: `basic-pitch --help` (first run loads ONNX — can take ~30s). Re-run setup or:
+Ensure Basic Pitch is installed: `basic-pitch --help` (first run loads ONNX — can take ~30s). Run the installer again, or:
 
 ```bash
 uv tool install --python 3.12 --with "setuptools<81" --with onnxruntime --with "scipy==1.11.4" "basic-pitch[onnx]"
@@ -445,12 +470,13 @@ With engine running and weights loaded:
 
 | Script | When to use |
 |--------|-------------|
-| `scripts/install.sh` | First install on a Mac, or a safe re-run |
+| `scripts/install.sh` | First install on a Mac or on Linux, or a safe re-run. `--demo` installs the app without the music engine |
 | `wavesmith` | Start, stop, update, doctor, logs |
-| `scripts/setup.sh` | Download models again without the full installer |
+| `scripts/setup.sh` | One step of the installer: the engine, the models and the audio tools. For development |
 | `scripts/dev.sh` | Daily development (engine + hot-reload app) |
 | `scripts/start.sh` | Production-style local run without the `wavesmith` command |
 | `scripts/smoke.sh` | Verify full pipeline against real engine |
+| `scripts/test-linux-install.sh` | Test the installer on a bare Ubuntu, in a Docker container |
 | `scripts/guide-shots.mjs` | Take the Guide's pictures again (`pnpm guide:shots`) |
 
 ---

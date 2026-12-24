@@ -5,16 +5,17 @@
  */
 
 import fs from "node:fs";
-import path from "node:path";
 import { parseArgs, type Flags } from "./args.ts";
 import { doctorChecks, doctorFailed, formatDoctor, type DoctorInput } from "./doctor.ts";
+import { folderProblem, loadEnv, readEnvFiles } from "./envfile.ts";
 import { inspectGrokBuild } from "./grok-build.ts";
-import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, isOurProcess, isUnprovenLocalStart } from "./identity.ts";
+import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, isOurProcess, isUnprovenLinuxStart, isUnprovenLocalStart } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { renderLaunchAgent } from "./launchd.ts";
-import { decideStart, parsePid, portFrom, type PidRecord } from "./pid.ts";
-import { lastLines, planUninstall, stripWavesmithPath, updateCommands } from "./plans.ts";
-import { checkoutBlocksUninstall, classifyDelete, deleteClassifyEnv } from "./uninstall-guard.ts";
+import { decideStart, parsePid, portFrom, serializePid, type PidRecord } from "./pid.ts";
+import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath, updateCommands } from "./plans.ts";
+import { setupCommand } from "./setup-command.ts";
+import { checkoutBlocksUninstall, classifyDelete, deleteClassifyEnv, resolveForDelete } from "./uninstall-guard.ts";
 
 export async function run(argv: readonly string[], io: CliIo): Promise<number> {
   const parsed = parseArgs(argv);
@@ -53,9 +54,25 @@ function pidPath(io: CliIo): string {
 }
 
 function dataDir(io: CliIo): string {
-  const raw = io.env.DATA_DIR || `${io.root}/data`;
-  if (raw.startsWith("/")) return raw;
-  return `${io.root}/${raw.replace(/^\.\//, "")}`;
+  return resolveConfiguredDir(io.root, envFiles(io), "DATA_DIR", "data", io.env);
+}
+
+function envFiles(io: CliIo): string[] {
+  return readEnvFiles(io.root, io.readText);
+}
+
+/** True when a folder is written in a way that leaves open where the songs are. */
+function blockedByFolder(io: CliIo): boolean {
+  const problem = folderProblem(loadEnv(envFiles(io), io.env));
+  if (problem) io.stderr(`${problem}\n`);
+  return problem !== null;
+}
+
+function libraryProblem(io: CliIo): string {
+  return (
+    `The song library does not open with this Node (${process.version}). It was built for another Node, or not completely installed.\n` +
+    `Fix: ${installerLine(io)}\n`
+  );
 }
 
 function appUrl(port: number): string {
@@ -96,23 +113,40 @@ function ownedProcesses(io: CliIo, record: PidRecord | null): OwnedProcess[] {
   return out;
 }
 
-/** Recorded pids that look like Wavesmith but whose zoneless start time can no longer be checked. */
-function unprovenPids(io: CliIo, record: PidRecord | null): number[] {
-  if (!record) return [];
+/** Recorded pids that look like Wavesmith, but the record can't prove it. `zone`: the time zone is why. */
+interface Unproven {
+  pids: number[];
+  zone: boolean;
+}
+
+function unprovenPids(io: CliIo, record: PidRecord | null): Unproven {
+  const unproven: Unproven = { pids: [], zone: false };
+  if (!record) return unproven;
   const rows: [number | null, string | null, string][] = [
     [record.supervisorPid, record.startedAt, SUPERVISOR_MARKER],
     [record.enginePid, record.engineStartedAt, ENGINE_MARKER],
     [record.appPid, record.appStartedAt, APP_MARKER],
   ];
-  const pids: number[] = [];
   for (const [pid, expectedStartedAt, marker] of rows) {
     if (!pid || !expectedStartedAt) continue;
-    if (isUnprovenLocalStart({ expectedStartedAt, marker, actual: io.processIdentity(pid) })) pids.push(pid);
+    const input = { expectedStartedAt, marker, actual: io.processIdentity(pid) };
+    const zone = isUnprovenLocalStart(input);
+    if (!zone && !isUnprovenLinuxStart(input)) continue;
+    unproven.pids.push(pid);
+    unproven.zone ||= zone;
   }
-  return pids;
+  return unproven;
 }
 
-function unprovenMessage(pids: readonly number[]): string {
+function unprovenMessage({ pids, zone }: Unproven): string {
+  if (!zone) {
+    return (
+      "Wavesmith may still be running.\n" +
+      `Process ${pids.join(", ")} looks like it, but Wavesmith can't be sure that it is its own, so it was left alone.\n` +
+      `Fix: if you know that it is Wavesmith, end it: kill ${pids.join(" ")}\n` +
+      "Or restart this computer. Then run: wavesmith start\n"
+    );
+  }
   return (
     "Wavesmith may still be running.\n" +
     "It was started by an older version, and this computer's time zone has changed since. " +
@@ -124,9 +158,9 @@ function unprovenMessage(pids: readonly number[]): string {
 
 /** True when the command has to end here, because an older copy may still be running. */
 function blockedByUnproven(io: CliIo): boolean {
-  const pids = unprovenPids(io, parsePid(io.readText(pidPath(io))));
-  if (pids.length === 0) return false;
-  io.stderr(unprovenMessage(pids));
+  const unproven = unprovenPids(io, parsePid(io.readText(pidPath(io))));
+  if (unproven.pids.length === 0) return false;
+  io.stderr(unprovenMessage(unproven));
   return true;
 }
 
@@ -140,6 +174,47 @@ function setupRunning(raw: string | null): boolean {
   }
 }
 
+function demoMode(io: CliIo): boolean {
+  const value = loadEnv(envFiles(io), io.env).MOCK_ENGINE;
+  return value === "1" || value?.toLowerCase() === "true";
+}
+
+function engineDir(io: CliIo): string {
+  return resolveConfiguredDir(io.root, envFiles(io), "ENGINE_DIR", "engine/ACE-Step-1.5", io.env);
+}
+
+/** The program itself. The folder .venv is also there after an installation that was cut short. */
+function engineInstalled(io: CliIo): boolean {
+  return io.exists(`${engineDir(io)}/.venv/bin/acestep-api`);
+}
+
+/** The same line as in the app. It needs a stopped Wavesmith. */
+function installerLine(io: CliIo): string {
+  return `wavesmith stop, then: ${setupCommand(io.root, io.home)}`;
+}
+
+/** Something of Wavesmith is left that wavesmith stop can end. Null when nothing is. */
+function leftToStop(io: CliIo, record: PidRecord | null, port: number): string | null {
+  if (ownedProcesses(io, record).length > 0) {
+    return "Part of an earlier Wavesmith is still running.\nFix: wavesmith stop, then: wavesmith start\n";
+  }
+  if (io.listenAddresses(port).length === 0) return null;
+  const page = io.setupPage();
+  if (page === "none") return null;
+  // The script behind setupPage has said what to do.
+  if (page === "unproven") return "";
+  const running = setupRunning(io.readText(`${dataDir(io)}/setup-progress.json`));
+  return (
+    (running
+      ? `Wavesmith is being set up, and the setup page is open on port ${port}.\n` +
+        "Fix: wait until the installer has finished, then run: wavesmith start\n" +
+        "If the installer is no longer running: "
+      : `The page of a setup that did not finish is still open on port ${port}.\nFix: `) +
+    "wavesmith stop, then: wavesmith start\n" +
+    `To finish the setup: ${installerLine(io)}\n`
+  );
+}
+
 async function start(io: CliIo, flags: Flags): Promise<number> {
   if (!io.acquireStartLock()) {
     io.stderr("Wavesmith is already starting.\nFix: wait a moment, then run wavesmith status\n");
@@ -150,6 +225,14 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
     const port = portFrom(io.env);
     const record = parsePid(io.readText(pidPath(io)));
     const ours = supervisorMatches(io, record);
+    if (!ours) {
+      // Before the pid file goes: wavesmith stop needs it to find what is left.
+      const left = leftToStop(io, record, port);
+      if (left !== null) {
+        io.stderr(left);
+        return 1;
+      }
+    }
     if (record && !ours) io.remove(pidPath(io));
     const decision = decideStart({
       record: ours ? record : null,
@@ -167,14 +250,19 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
       return 1;
     }
 
-    const mock = io.env.MOCK_ENGINE === "1";
-    const engineReady = io.exists(`${io.root}/engine/ACE-Step-1.5/.venv`);
+    if (blockedByFolder(io)) return 1;
+    if (!io.libraryLoads()) {
+      io.stderr(libraryProblem(io));
+      return 1;
+    }
+    const mock = demoMode(io);
+    const engineReady = engineInstalled(io);
     const setupIsRunning = setupRunning(io.readText(`${dataDir(io)}/setup-progress.json`));
     // Not a reason to refuse: a hosted engine can only be chosen inside the app.
     if (!mock && !engineReady && !setupIsRunning && !io.hostedEngine()) {
       io.stderr(
         "The music engine is not installed yet, so songs can't be made on this computer.\n" +
-          "Fix: run the installer again. Or choose a hosted music engine in Settings.\n",
+          `Fix: ${installerLine(io)}\nOr choose a hosted music engine in Settings.\n`,
       );
     }
     if (!io.buildPresent() && io.env.WAVESMITH_SKIP_BUILD !== "1") {
@@ -209,7 +297,23 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
   }
 }
 
+/** False when a page is left that may not be ours. */
+function closeSetupPage(io: CliIo): boolean {
+  const page = io.setupPage();
+  if (page === "open") {
+    io.closeSetupPage();
+    io.stdout("The setup page is closed.\n");
+  }
+  return page !== "unproven";
+}
+
 function stop(io: CliIo): number {
+  const pageGone = closeSetupPage(io);
+  const code = stopCopy(io);
+  return pageGone ? code : 1;
+}
+
+function stopCopy(io: CliIo): number {
   const record = parsePid(io.readText(pidPath(io)));
   const targets = ownedProcesses(io, record);
   if (targets.length === 0) {
@@ -228,6 +332,17 @@ function stop(io: CliIo): number {
     if (!matches(io, target.pid, target.startedAt, target.marker)) continue;
     io.signal(target.pid, "SIGKILL");
   }
+  // The part that stopped has passed the word on. What is still there and not proven stays on record.
+  let left = unprovenPids(io, record);
+  for (let i = 0; i < 25 && left.pids.length > 0; i += 1) {
+    io.sleep(200);
+    left = unprovenPids(io, record);
+  }
+  if (record && left.pids.length > 0) {
+    io.writeText(pidPath(io), serializePid(record));
+    io.stderr(unprovenMessage(left));
+    return 1;
+  }
   io.remove(pidPath(io));
   io.stdout("Wavesmith stopped.\n");
   return 0;
@@ -239,7 +354,7 @@ function status(io: CliIo): number {
   const running = supervisorMatches(io, record);
   if (!running) {
     const unproven = unprovenPids(io, record);
-    if (unproven.length > 0) {
+    if (unproven.pids.length > 0) {
       io.stdout(unprovenMessage(unproven));
       return 0;
     }
@@ -283,8 +398,22 @@ async function update(io: CliIo): Promise<number> {
     if (!command) continue;
     io.stdout(`\n$ ${[command, ...args].join(" ")}\n`);
     const result = io.exec(command, args);
+    if (result.code === 0 && command === "pnpm" && args[0] === "install" && !io.libraryLoads()) {
+      // pnpm keeps what it built for the Node that was there before.
+      io.stdout("\n$ pnpm rebuild better-sqlite3\n");
+      io.exec("pnpm", ["rebuild", "better-sqlite3"]);
+      if (!io.libraryLoads()) {
+        io.stderr(libraryProblem(io));
+        return 1;
+      }
+    }
     if (result.code !== 0) {
-      io.stderr(`That step failed (${command}).\nFix: run wavesmith doctor\n`);
+      io.stderr(
+        command === "git" && !io.exists(`${io.root}/.git`)
+          ? "This copy has no .git folder, so it can't update itself. It still works as it is.\n" +
+              "Fix: install Wavesmith again as in the README, into a new folder, and move data/ and .env there.\n"
+          : `That step failed (${command}).\nFix: run wavesmith doctor\n`,
+      );
       return result.code || 1;
     }
   }
@@ -316,7 +445,13 @@ async function doctor(io: CliIo, flags: Flags): Promise<number> {
   const input: DoctorInput = {
     commands,
     diskFreeBytes: io.diskFreeBytes(),
+    platform: io.platform,
+    demo: demoMode(io),
+    engineInstalled: engineInstalled(io),
+    installer: installerLine(io),
     weightsPresent: io.weightsPresent(),
+    libraryLoads: io.libraryLoads(),
+    folderProblem: folderProblem(loadEnv(envFiles(io), io.env)),
     hosted: io.hostedEngine(),
     port3000: io.listenAddresses(3000),
     port8001: io.listenAddresses(8001),
@@ -325,7 +460,7 @@ async function doctor(io: CliIo, flags: Flags): Promise<number> {
       deep: flags.deep,
       home: io.home,
       env: io.env,
-      dataDir: path.resolve(io.env.DATA_DIR?.trim() || path.join(io.root, "data")),
+      dataDir: dataDir(io),
     }),
   };
   const checks = doctorChecks(input);
@@ -358,6 +493,7 @@ function uninstall(io: CliIo, flags: Flags): number {
     io.stderr("Refusing to uninstall. The Wavesmith folder is your home folder, or it contains your home.\n");
     return 1;
   }
+  if (blockedByFolder(io)) return 1;
   // Removing the state folder would lose the only record of a copy that may still be running.
   if (stop(io) !== 0) return 1;
   const plistPath = `${io.home}/Library/LaunchAgents/com.wavesmith.login.plist`;
@@ -367,14 +503,19 @@ function uninstall(io: CliIo, flags: Flags): number {
   let deleteData = flags.deleteData;
   let deleteWeights = flags.deleteWeights;
   if (!flags.deleteData && !flags.deleteWeights && io.isTty()) {
-    deleteData = yes(io.prompt("Delete your songs in data/? [y/N] "));
-    deleteWeights = yes(io.prompt("Delete the downloaded models (about 10 GB)? [y/N] "));
+    const songs = io.prompt(`Delete your songs in ${dataDir(io)}? [y/N] `);
+    const models = songs === null ? null : io.prompt(`Delete the music engine and its models (about 10 GB) in ${engineDir(io)}? [y/N] `);
+    if (songs === null || models === null) {
+      io.stderr("There was no answer, so nothing was removed. Run wavesmith uninstall again.\n");
+      return 1;
+    }
+    deleteData = yes(songs);
+    deleteWeights = yes(models);
   } else if (!flags.deleteData && !flags.deleteWeights) {
-    io.stdout("Keeping data/ and the downloaded models. Pass --delete-data or --delete-weights to remove them.\n");
+    io.stdout("There is no terminal to ask in, so your songs and the downloaded models are kept. Pass --delete-data or --delete-weights to remove them.\n");
   }
-  const envText = io.readText(`${io.root}/.env`);
   const stateDir = io.env.WAVESMITH_STATE_DIR?.trim() || io.stateDir;
-  const deleteEnv = deleteClassifyEnv({ root: io.root, stateDir, env: io.env, envText });
+  const deleteEnv = deleteClassifyEnv({ root: io.root, stateDir, env: io.env, envText: envFiles(io) });
   const plan = planUninstall({
     root: io.root,
     home: io.home,
@@ -383,14 +524,18 @@ function uninstall(io: CliIo, flags: Flags): number {
     deleteWeights,
     dataDir: deleteEnv.DATA_DIR ?? `${io.root}/data`,
     engineDir: deleteEnv.ENGINE_DIR ?? `${io.root}/engine/ACE-Step-1.5`,
+    ...(io.platform === "darwin" ? {} : { toolsDir: `${io.home}/.local/share/wavesmith` }),
     inspect: {
-      realpath: (target) => fs.realpathSync(target),
-      isSymlink: (target) => fs.lstatSync(target).isSymbolicLink(),
+      realpath: (target) => resolveForDelete(target),
+      isSymlink: (target) => fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false,
+      list: listFolder,
     },
   });
-  let refused = 0;
+  let refused = plan.refused.length;
+  for (const message of plan.refused) io.stderr(`${message}\n`);
   for (const note of plan.notes) io.stdout(`${note}\n`);
   const planned = [...plan.remove, ...plan.unlink.map((item) => item.link)];
+  const emptied = plan.removeEmpty.map((folder) => ({ folder, verdict: classifyDelete(folder, { home: io.home, root: io.root, env: deleteEnv }) }));
   for (const target of planned) {
     const verdict = classifyDelete(target, { home: io.home, root: io.root, env: deleteEnv });
     if (!verdict.ok && !verdict.unlinkOnly) {
@@ -400,7 +545,17 @@ function uninstall(io: CliIo, flags: Flags): number {
     }
     io.remove(target);
   }
-  for (const name of [".zprofile", ".bash_profile"]) {
+  for (const { folder, verdict } of emptied) {
+    if (!verdict.ok) {
+      io.stderr(`${verdict.message}\n`);
+      refused += 1;
+    } else if (!io.removeIfEmpty(folder)) {
+      io.stdout(`${folder} stays, because there is more in it than Wavesmith's own files: ${listFolder(folder).join(", ") || "it can't be read"}\n`);
+    }
+  }
+  const profiles = [".zprofile", ".bash_profile"];
+  if (io.platform !== "darwin") profiles.push(".profile", ".bashrc", ".bash_login", ".zshrc");
+  for (const name of profiles) {
     const file = `${io.home}/${name}`;
     const text = io.readText(file);
     if (!text || !text.includes("# Wavesmith")) continue;
@@ -410,7 +565,11 @@ function uninstall(io: CliIo, flags: Flags): number {
     io.stderr("Uninstall did not delete those folders.\n");
     return 1;
   }
-  io.stdout("Wavesmith is removed from the menu bar, the login item, and ~/.local/bin.\n");
+  io.stdout(
+    io.platform === "darwin"
+      ? "Wavesmith is removed from the menu bar, the login item, and ~/.local/bin.\n"
+      : "The wavesmith command, its log, and the Node, pnpm and uv that the installer downloaded are removed.\n",
+  );
   if (!deleteData && !deleteWeights) {
     io.stdout("The Wavesmith folder stays, so your songs, .env, and downloaded models stay.\n");
   } else {
@@ -418,6 +577,14 @@ function uninstall(io: CliIo, flags: Flags): number {
   }
   io.stdout(`Kept: ${plan.keep.join(", ")}\n`);
   return 0;
+}
+
+function listFolder(folder: string): string[] {
+  try {
+    return fs.readdirSync(folder).sort();
+  } catch {
+    return [];
+  }
 }
 
 function yes(answer: string): boolean {

@@ -14,9 +14,6 @@ import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
 import { mockTimings, parseAlignerPayload, type LyricTimings } from "@/lib/lyrics/timings";
-import { ALIGNER_SETUP } from "@/lib/setup-hints";
-
-export { ALIGNER_SETUP };
 
 export const ALIGNER_MISSING =
   "Timing lyrics needs a setup step that is not finished. Ask whoever set up Wavesmith.";

@@ -433,7 +433,7 @@ test("the banner says when the engine is not there at all, and what to do", asyn
   await page.goto("/");
   const banner = page.getByTestId("engine-missing");
   await expect(banner).toContainText("it is not in Wavesmith's folder");
-  await expect(banner).toContainText("On the computer, run the Wavesmith installer again. When it has finished, restart Wavesmith in Terminal: wavesmith stop, then wavesmith start. To check the setup, type wavesmith doctor.");
+  await expect(banner).toContainText("On the computer, type wavesmith stop in Terminal, run the Wavesmith installer again, and then type wavesmith start. To check the setup, type wavesmith doctor.");
   installed = true;
   await page.reload();
   await expect(page.getByText("The music engine is not running.")).toBeVisible();

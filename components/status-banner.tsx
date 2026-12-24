@@ -71,8 +71,9 @@ export function StatusBanner() {
     return (
       <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm" data-testid="engine-missing">
         <span className="font-medium">The music engine is not running, and it is not in Wavesmith&apos;s folder.</span> New
-        songs cannot be made until it is there and running. On the computer, run the Wavesmith installer again. When it has
-        finished, restart Wavesmith in Terminal: {RESTART}. To check the setup, type{" "}
+        songs cannot be made until it is there and running. On the computer, type{" "}
+        <code className="rounded bg-muted px-1 py-0.5">wavesmith stop</code> in Terminal, run the Wavesmith installer again,
+        and then type <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code>. To check the setup, type{" "}
         <code className="rounded bg-muted px-1 py-0.5">wavesmith doctor</code>.
         <details className="mt-1 text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
@@ -94,7 +95,7 @@ export function StatusBanner() {
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">
             The music engine is the program that makes the sound. If it was never installed, run the installer again
-            first, or choose a hosted music engine in Settings. Demo mode does not need it.
+            between those two commands, or choose a hosted music engine in Settings. Demo mode does not need it.
           </p>
         </details>
       </div>

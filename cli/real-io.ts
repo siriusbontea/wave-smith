@@ -5,12 +5,15 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { isatty } from "node:tty";
 import { fileURLToPath } from "node:url";
+import { readEnvFiles } from "./envfile.ts";
 import { readProcessIdentity } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { lockDir, releaseLock, takeStartLock } from "./lock.ts";
 import { classifyDelete, commitDelete, deleteClassifyEnv } from "./uninstall-guard.ts";
 import { readHostedChoice } from "./music-engine.ts";
+import { resolveConfiguredDir } from "./plans.ts";
 import { addressesOnPort, parseLsof, parseProcNet } from "./ports.ts";
 import { homeDir, repoRoot, stateDirectory } from "./paths.ts";
 import { supervise } from "./supervise.ts";
@@ -22,6 +25,18 @@ export function realIo(): CliIo {
   const stateDir = stateDirectory({ env: process.env, home, platform: process.platform });
   fs.mkdirSync(stateDir, { recursive: true });
   const logPath = path.join(stateDir, "wavesmith.log");
+  const setupUi = (action: "status" | "stop") =>
+    spawnSync("bash", [path.join(root, "scripts", "setup-ui.sh"), action], {
+      stdio: ["ignore", "ignore", action === "status" ? "inherit" : "ignore"],
+      env: { ...process.env, WAVESMITH_STATE_DIR: stateDir },
+    }).status;
+  const readText = (file: string) => {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return null;
+    }
+  };
   const mainPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "main.ts");
 
   return {
@@ -33,35 +48,30 @@ export function realIo(): CliIo {
     root,
     stateDir,
     uid: typeof process.getuid === "function" ? process.getuid() : 0,
-    readText(file) {
-      try {
-        return fs.readFileSync(file, "utf8");
-      } catch {
-        return null;
-      }
-    },
+    readText,
     writeText(file, data) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, data);
     },
     remove(file) {
-      const envText = (() => {
-        try {
-          return fs.readFileSync(path.join(root, ".env"), "utf8");
-        } catch {
-          return null;
-        }
-      })();
       const verdict = classifyDelete(file, {
         home,
         root,
-        env: deleteClassifyEnv({ root, stateDir, env: process.env, envText }),
+        env: deleteClassifyEnv({ root, stateDir, env: process.env, envText: readEnvFiles(root, readText) }),
       });
       if (!verdict.ok && !verdict.unlinkOnly) {
         process.stderr.write(`${verdict.message}\n`);
         return;
       }
       commitDelete(file, verdict);
+    },
+    removeIfEmpty(folder) {
+      try {
+        fs.rmdirSync(folder);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT";
+      }
     },
     exists(file) {
       return fs.existsSync(file);
@@ -102,6 +112,14 @@ export function realIo(): CliIo {
     listenAddresses(port) {
       return listenAddresses(port);
     },
+    setupPage() {
+      if (!fs.existsSync(path.join(stateDir, "setup-ui.pid"))) return "none";
+      const status = setupUi("status");
+      return status === 0 ? "open" : status === 2 ? "unproven" : "none";
+    },
+    closeSetupPage() {
+      setupUi("stop");
+    },
     diskFreeBytes() {
       try {
         const stats = fs.statfsSync(root);
@@ -111,7 +129,8 @@ export function realIo(): CliIo {
       }
     },
     command(name) {
-      const result = spawnSync(name, ["--version"], { encoding: "utf8" });
+      // ffmpeg takes one dash. With two it ends with an error, although it is installed.
+      const result = spawnSync(name, [name === "ffmpeg" ? "-version" : "--version"], { encoding: "utf8" });
       if (result.error || result.status !== 0) return { ok: false, version: "" };
       const version = `${result.stdout || result.stderr || ""}`.trim().split("\n")[0] ?? "";
       return { ok: true, version };
@@ -125,12 +144,16 @@ export function realIo(): CliIo {
       }
     },
     weightsPresent() {
-      const engineDir = path.resolve(root, process.env.ENGINE_DIR || "engine/ACE-Step-1.5");
+      const engineDir = resolveConfiguredDir(root, readEnvFiles(root, readText), "ENGINE_DIR", "engine/ACE-Step-1.5", process.env);
       return WEIGHT_FILES.every((file) => fs.existsSync(path.join(engineDir, "checkpoints", file)));
     },
     hostedEngine() {
-      const envPath = path.join(root, ".env");
-      return readHostedChoice(root, process.env, fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : null);
+      return readHostedChoice(root, process.env, readEnvFiles(root, readText));
+    },
+    libraryLoads() {
+      // In a process of its own: this one may have the older file open after a rebuild.
+      const script = 'new (require("better-sqlite3"))(":memory:")';
+      return spawnSync(process.execPath, ["-e", script], { cwd: root, stdio: "ignore" }).status === 0;
     },
     buildPresent() {
       return fs.existsSync(path.join(root, ".next", "BUILD_ID"));
@@ -169,23 +192,39 @@ export function realIo(): CliIo {
     openUrl(url) {
       const command = process.platform === "darwin" ? "open" : "xdg-open";
       const child = spawn(command, [url], { detached: true, stdio: "ignore" });
+      child.on("error", () => {
+        // No desktop, as on a Linux server. The address is already on stdout.
+      });
       child.unref();
     },
     isTty() {
-      return process.stdin.isTTY === true;
+      // Not process.stdin.isTTY: only touching process.stdin makes the terminal answer
+      // "nothing there yet" instead of waiting, and prompt() would read no answer.
+      return isatty(0);
     },
     prompt(question) {
       process.stdout.write(question);
       const buffer = Buffer.alloc(512);
-      try {
-        const count = fs.readSync(0, buffer, 0, buffer.length, null);
-        return buffer.toString("utf8", 0, count);
-      } catch {
-        return "";
+      let line = "";
+      for (;;) {
+        try {
+          const count = fs.readSync(0, buffer, 0, buffer.length, null);
+          if (count === 0) return null;
+          line += buffer.toString("utf8", 0, count);
+          if (line.includes("\n")) return line;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "EAGAIN" && code !== "EINTR") {
+            process.stderr.write(`\nCould not read your answer (${code ?? "unknown error"}).\n`);
+            return null;
+          }
+          // Another program left this terminal in the mode that does not wait.
+          pause(100);
+        }
       }
     },
     sleep(ms) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      pause(ms);
     },
     logText() {
       try {
@@ -202,6 +241,10 @@ export function realIo(): CliIo {
       spawnSync("tail", ["-n", "200", "-f", logPath], { stdio: "inherit" });
     },
   };
+}
+
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 export function listenAddresses(port: number): string[] {

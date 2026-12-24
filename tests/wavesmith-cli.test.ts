@@ -8,9 +8,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "../cli/args.ts";
-import { doctorChecks, doctorFailed, nodeMajor } from "../cli/doctor.ts";
-import { childEnv, loadEnvFile } from "../cli/envfile.ts";
-import { parseBtime, parseKernProcStart, parseLsofExecutable, parseProcStatStart, readProcessIdentity, isOurProcess, isUnprovenLocalStart, SUPERVISOR_MARKER, type ProcessIdentity } from "../cli/identity.ts";
+import { doctorChecks, doctorFailed, NODE_MIN, nodeMajor } from "../cli/doctor.ts";
+import { childEnv, folderProblem, loadEnv, loadEnvFile, readEnvFiles } from "../cli/envfile.ts";
+import { parseBtime, parseKernProcStart, parseDeletedExecutable, parseLsofExecutable, parseProcStatStart, readProcessIdentity, isOurProcess, isUnprovenLinuxStart, isUnprovenLocalStart, SUPERVISOR_MARKER, type ProcessIdentity } from "../cli/identity.ts";
 import {
   checkoutBlocksUninstall,
   classifyDelete,
@@ -23,11 +23,13 @@ import {
 import type { CliIo } from "../cli/io.ts";
 import { renderLaunchAgent } from "../cli/launchd.ts";
 import { releaseLock, takeStartLock, tryAcquireLock } from "../cli/lock.ts";
+import { setupCommand } from "../cli/setup-command.ts";
 import { decideStart, parsePid, portFrom, serializePid } from "../cli/pid.ts";
 import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath, updateCommands } from "../cli/plans.ts";
 import { addressesOnPort, assessPort, parseLsof, parseProcNet, parseSs } from "../cli/ports.ts";
 import { realIo } from "../cli/real-io.ts";
 import { run } from "../cli/run.ts";
+import { engineEnvironment } from "../cli/supervise.ts";
 
 function installerProgress(): string {
   return JSON.stringify({
@@ -127,8 +129,22 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
       io.removed.push(file);
       delete files[file];
     },
+    removeIfEmpty(folder: string) {
+      if (fs.existsSync(folder)) {
+        try {
+          fs.rmdirSync(folder);
+        } catch {
+          return false;
+        }
+      }
+      io.removed.push(folder);
+      return true;
+    },
+    libraryLoads() {
+      return true;
+    },
     exists(file: string) {
-      return file in files || file.endsWith("/.venv") || file.endsWith("BUILD_ID");
+      return file in files || file.endsWith("/.venv/bin/acestep-api") || file.endsWith("BUILD_ID");
     },
     pidAlive(pid: number) {
       return alive.has(pid);
@@ -146,6 +162,10 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     listenAddresses() {
       return [] as string[];
     },
+    setupPage() {
+      return "none" as const;
+    },
+    closeSetupPage() {},
     diskFreeBytes() {
       return 40 * 1024 * 1024 * 1024;
     },
@@ -494,6 +514,125 @@ describe("run", () => {
     });
     expect(await run(["doctor"], io)).toBe(1);
     expect(io.out).toMatch(/Fix: /);
+  });
+});
+
+describe("the installer line", () => {
+  const line = "cd ~/Wavesmith && ./scripts/install.sh";
+
+  it("doctor looks for the engine's program, and for its models", async () => {
+    const program = "/Users/ada/Wavesmith/engine/ACE-Step-1.5/.venv/bin/acestep-api";
+    const here = fakeIo({ exists: (file) => file === program });
+    expect(await run(["doctor"], here)).toBe(0);
+    expect(here.out).toContain("OK    Engine program");
+    // An environment folder without the program: an install that was cut short.
+    const cut = fakeIo({ exists: (file) => file.endsWith("/.venv") });
+    expect(await run(["doctor"], cut)).toBe(1);
+    // Starting it would make uv fetch gigabytes in the background.
+    const skipped: string[] = [];
+    cut.spawnSupervisor = (extra) => skipped.push(extra.WAVESMITH_SKIP_ENGINE ?? "");
+    expect(await run(["start"], cut)).toBe(0);
+    expect(skipped).toEqual(["1"]);
+    expect(cut.out).toContain(`FAIL  Engine program\n      The music engine is not in Wavesmith's folder, or not completely.\n      Fix: wavesmith stop, then: ${line}\n`);
+    const elsewhere = fakeIo({ exists: (file) => file === "/Users/ada/engine-wavesmith/.venv/bin/acestep-api" });
+    elsewhere.written["/Users/ada/Wavesmith/.env"] = "ENGINE_DIR=/Users/ada/engine-wavesmith\n";
+    expect(await run(["doctor"], elsewhere)).toBe(0);
+    const hosted = fakeIo({ exists: () => false, weightsPresent: () => false, hostedEngine: () => ({ name: "Google Lyria", keyEnv: "GEMINI_API_KEY", hasKey: true }) });
+    expect(await run(["doctor"], hosted)).toBe(0);
+    expect(hosted.out).toContain("Google Lyria does not need it");
+  });
+
+  it("doctor on Linux names no Homebrew, and in demo mode asks for no engine", async () => {
+    const nothing = { ok: false, version: "" };
+    const linux = fakeIo({ platform: "linux", exists: () => false, weightsPresent: () => false, command: () => nothing });
+    expect(await run(["doctor"], linux)).toBe(1);
+    expect(linux.out).not.toMatch(/brew/i);
+    expect(linux.out).toContain("sudo apt-get install ffmpeg");
+    expect(linux.out).toContain("FAIL  Engine program");
+    const demo = fakeIo({ platform: "linux", exists: () => false, weightsPresent: () => false, command: (name) => (["node", "pnpm", "git"].includes(name) ? { ok: true, version: "v22.24.0" } : nothing) });
+    demo.written[`${demo.root}/.env`] = "MOCK_ENGINE=1\n";
+    expect(await run(["doctor"], demo)).toBe(0);
+    expect(demo.out).toContain("Demo mode does not need it.");
+    expect(await run(["start"], demo)).toBe(0);
+    expect(demo.err).toBe("");
+  });
+
+  it("doctor asks for the Node that pnpm needs", async () => {
+    const failsWith = async (version: string) => (await run(["doctor"], fakeIo({ command: () => ({ ok: true, version }) }))) !== 0;
+    expect(await failsWith(`v${NODE_MIN}.0`)).toBe(false);
+    expect(await failsWith("v26.0.0")).toBe(false);
+    expect(await failsWith("v22.12.0")).toBe(true);
+  });
+
+  it("start names it when the engine is missing", async () => {
+    const io = fakeIo({ exists: () => false });
+    expect(await run(["start"], io)).toBe(0);
+    expect(io.err).toContain(`Fix: wavesmith stop, then: ${line}\n`);
+    expect(setupCommand("/Users/ada/Wavesmith", "/Users/ada")).toBe(line);
+  });
+});
+
+describe("a port that is taken", () => {
+  it("leftover setup page: start says what works, and stop does it", async () => {
+    let open = true;
+    const io = fakeIo({
+      listenAddresses: () => (open ? ["127.0.0.1"] : []),
+      setupPage: () => (open ? "open" : "none"),
+      closeSetupPage: () => {
+        open = false;
+      },
+    });
+    io.written[`${io.root}/data/setup-progress.json`] = installerProgress().replace('"done"', '"failed"');
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.spawned).toBe(0);
+    expect(io.err).toContain("The page of a setup that did not finish is still open on port 3000.\nFix: wavesmith stop, then: wavesmith start\n");
+    expect(io.err).toContain("cd ~/Wavesmith && ./scripts/install.sh");
+    expect(await run(["stop"], io)).toBe(0);
+    expect(io.out).toContain("The setup page is closed.");
+    expect(await run(["start"], io)).toBe(0);
+    expect(io.spawned).toBe(1);
+  });
+
+  it("leftover setup page: a setup that is still running is not called unfinished", async () => {
+    const io = fakeIo({ listenAddresses: () => ["127.0.0.1"], setupPage: () => "open" });
+    io.written[`${io.root}/data/setup-progress.json`] = installerProgress().replace('"running":false', '"running":true');
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.err).toContain("wait until the installer has finished");
+  });
+
+  it("leftover setup page: one that is not proven to be ours is left alone, and the rest is stopped", async () => {
+    const closed: string[] = [];
+    const io = fakeIo({ listenAddresses: () => ["127.0.0.1"], setupPage: () => "unproven", closeSetupPage: () => closed.push("page") });
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.spawned).toBe(0);
+    io.written[`${io.stateDir}/wavesmith.pid`] = serializePid({ supervisorPid: 9, enginePid: null, appPid: null, port: 3000, startedAt: "sup", engineStartedAt: null, appStartedAt: null });
+    io.processIdentity = () => ({ command: "node cli/main.ts __supervise", startedAt: "sup", executable: "/usr/bin/node" });
+    const signaled: number[] = [];
+    io.signal = (pid) => signaled.push(pid);
+    expect(await run(["stop"], io)).toBe(1);
+    expect(signaled).toEqual([9]);
+    expect(closed).toEqual([]);
+  });
+
+  it("another program: does not send the person to wavesmith stop", async () => {
+    const io = fakeIo({ listenAddresses: () => ["127.0.0.1"] });
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.err).toContain("by a program that wavesmith start did not open");
+    expect(io.err).not.toContain("wavesmith stop");
+  });
+
+  it("an app whose supervisor is gone: start keeps the record, so that stop finds it", async () => {
+    const io = fakeIo({ listenAddresses: () => ["127.0.0.1"] });
+    const file = `${io.stateDir}/wavesmith.pid`;
+    io.written[file] = serializePid({ supervisorPid: 9, enginePid: null, appPid: 11, port: 3000, startedAt: "sup", engineStartedAt: null, appStartedAt: "app" });
+    io.processIdentity = (pid) => (pid === 11 ? { command: "pnpm exec next start --hostname 127.0.0.1", startedAt: "app", executable: "/usr/bin/pnpm" } : null);
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.err).toContain("Fix: wavesmith stop, then: wavesmith start");
+    expect(io.written[file]).toBeDefined();
+    const signaled: number[] = [];
+    io.signal = (pid) => signaled.push(pid);
+    expect(await run(["stop"], io)).toBe(0);
+    expect(signaled).toContain(11);
   });
 });
 
@@ -987,6 +1126,456 @@ describe("start lock and update", () => {
   });
 });
 
+describe("Linux", () => {
+  it("knows Node under the names other systems give it, and after an update replaced it", () => {
+    const at = (executable: string) =>
+      isOurProcess({
+        expectedStartedAt: "100:200",
+        marker: SUPERVISOR_MARKER,
+        actual: { command: "node\0/home/ada/Wavesmith/cli/main.ts\0__supervise", startedAt: "100:200", executable },
+      });
+    expect(["/usr/bin/node", "/usr/bin/nodejs", "/usr/bin/node-22"].map(at)).toEqual([true, true, true]);
+    expect(["/usr/bin/node-gyp", "/usr/bin/nodejsx", "/usr/bin/sleep", ""].map(at)).toEqual([false, false, false, false]);
+    expect(parseDeletedExecutable("/usr/bin/node (deleted)")).toBe("/usr/bin/node");
+    expect(parseDeletedExecutable("/usr/bin/node")).toBe("");
+  });
+
+  it("uninstall removes the installer's own tools and profile lines, and a Mac's uninstall does not look there", async () => {
+    const lines = '# Wavesmith\nexport PATH="$HOME/.local/bin:$PATH"\n';
+    const uninstallOn = async (platform: string) => {
+      const io = fakeIo({ platform });
+      io.written[`${io.home}/.bashrc`] = `alias ll=ls\n${lines}`;
+      expect(await run(["uninstall"], io)).toBe(0);
+      return io;
+    };
+    const linux = await uninstallOn("linux");
+    expect(linux.removed).toContain("/Users/ada/.local/share/wavesmith");
+    expect(linux.written["/Users/ada/.bashrc"]).toBe("alias ll=ls\n");
+    expect(linux.out).not.toMatch(/menu bar/);
+    const mac = await uninstallOn("darwin");
+    expect(mac.removed).not.toContain("/Users/ada/.local/share/wavesmith");
+    expect(mac.written["/Users/ada/.bashrc"]).toContain("# Wavesmith");
+    const verdict = (target: string) => classifyDelete(target, { home: "/Users/ada", root: "/Users/ada/Wavesmith", env: {} }).ok;
+    expect(verdict("/Users/ada/.local/share/wavesmith")).toBe(true);
+    expect(verdict("/Users/ada/.local/share")).toBe(false);
+  });
+
+  it("update says plainly that a copy without .git cannot update itself", async () => {
+    const io = fakeIo({ exists: () => false, exec: () => ({ code: 128 }) });
+    expect(await run(["update"], io)).toBe(128);
+    expect(io.err).toContain("no .git folder");
+  });
+});
+
+describe("uninstall and a kept folder", () => {
+  /** A real home with Wavesmith, its state folder, its tools and a song. Answers are typed at a terminal. */
+  async function uninstallWith(input: { platform: string; data: (home: string) => string; answers?: string[]; setUp?: (home: string) => void }) {
+    const home = realTempDir("wavesmith-kept-");
+    const root = path.join(home, "Wavesmith");
+    const stateDir = path.join(home, input.platform === "darwin" ? "Library/Application Support/Wavesmith" : ".local/state/wavesmith");
+    const tools = path.join(home, ".local/share/wavesmith");
+    for (const dir of [root, stateDir, path.join(tools, "bin"), path.join(tools, "node-v22.24.0"), path.join(tools, "pnpm-11.29.1")]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(stateDir, "wavesmith.log"), "log");
+    fs.writeFileSync(path.join(stateDir, "root"), root);
+    input.setUp?.(home);
+    const data = input.data(home);
+    fs.mkdirSync(path.join(data, "audio"), { recursive: true });
+    const song = path.join(data, "audio", "song.mp3");
+    fs.writeFileSync(song, "song");
+    fs.writeFileSync(path.join(data, "setup-progress.json"), installerProgress());
+    fs.writeFileSync(path.join(root, ".env"), `DATA_DIR=${data}\n`);
+    const answers = [...(input.answers ?? ["n\n", "n\n"])];
+    const io = fakeIo({ platform: input.platform, home, root, stateDir, isTty: () => true, prompt: () => answers.shift() ?? "" });
+    io.readText = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+    io.remove = (file) => {
+      const env = { DATA_DIR: data, WAVESMITH_STATE_DIR: stateDir };
+      commitDelete(file, classifyDelete(file, { home, root, env }));
+    };
+    try {
+      const code = await run(["uninstall"], io);
+      return {
+        code,
+        out: io.out,
+        err: io.err,
+        song: fs.existsSync(song),
+        node: fs.existsSync(path.join(tools, "node-v22.24.0")),
+        log: fs.existsSync(path.join(stateDir, "wavesmith.log")),
+      };
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  const tools = (home: string) => path.join(home, ".local/share/wavesmith");
+  const macState = (home: string) => path.join(home, "Library/Application Support/Wavesmith");
+  const linuxState = (home: string) => path.join(home, ".local/state/wavesmith");
+
+  it.each([
+    ["the tools folder itself", "linux", tools],
+    ["inside the tools folder", "linux", (home: string) => path.join(tools(home), "data")],
+    ["the state folder on Linux", "linux", linuxState],
+    ["inside the state folder on Linux", "linux", (home: string) => path.join(linuxState(home), "data")],
+    ["the state folder on a Mac", "darwin", macState],
+    ["inside the state folder on a Mac", "darwin", (home: string) => path.join(macState(home), "songs")],
+  ])("a kept folder that is %s stays, and Wavesmith's own files go", async (_where, platform, data) => {
+    const result = await uninstallWith({ platform, data });
+    expect(result.code).toBe(0);
+    expect(result.song).toBe(true);
+    expect(result.log).toBe(false);
+    // On a Mac nothing of this is the installer's.
+    expect(result.node).toBe(platform === "darwin");
+    expect(result.out).toContain("stays, because there is more in it than Wavesmith's own files: ");
+  });
+
+  it("a kept folder reached through a link stays, in both directions", async () => {
+    const through = await uninstallWith({
+      platform: "linux",
+      setUp: (home) => fs.symlinkSync(tools(home), path.join(home, "songs-link")),
+      data: (home) => path.join(home, "songs-link", "data"),
+    });
+    expect(through).toMatchObject({ code: 0, song: true, node: false });
+    // The songs are elsewhere, but the way to them is a link in the tools folder.
+    const link = await uninstallWith({
+      platform: "linux",
+      setUp: (home) => {
+        fs.mkdirSync(path.join(home, "disk"));
+        fs.symlinkSync(path.join(home, "disk"), path.join(tools(home), "data"));
+      },
+      data: (home) => path.join(tools(home), "data"),
+    });
+    expect(link).toMatchObject({ code: 0, song: true, node: false });
+  });
+
+  it("a kept folder inside the engine folder stays, when only the models are to go", async () => {
+    const result = await uninstallWith({
+      platform: "linux",
+      data: (home) => path.join(home, "Wavesmith/engine/ACE-Step-1.5/data"),
+      answers: ["n\n", "y\n"],
+    });
+    expect(result.code).toBe(1);
+    expect(result.song).toBe(true);
+    expect(result.err).toMatch(/Refusing to delete .*ACE-Step-1\.5\. .*data is in it, and that is kept\./);
+  });
+
+  it("without a kept folder in the way, all of it goes", async () => {
+    const result = await uninstallWith({ platform: "linux", data: (home) => path.join(home, "Wavesmith-files") });
+    expect(result).toMatchObject({ code: 0, song: true, node: false, log: false });
+    expect(result.out).not.toContain("own files in it");
+  });
+});
+
+describe("uninstall and what it does not know", () => {
+  it.each(["linux", "darwin"])("the tools folder and the state folder are never removed whole (%s)", async (platform) => {
+    const home = realTempDir("wavesmith-unknown-");
+    const root = path.join(home, "Wavesmith");
+    const stateDir = path.join(home, platform === "darwin" ? "Library/Application Support/Wavesmith" : ".local/state/wavesmith");
+    const tools = path.join(home, ".local/share/wavesmith");
+    const put = (file: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "x");
+    };
+    const unknown = [path.join(stateDir, "songs/a.mp3"), path.join(tools, "data/audio/b.mp3"), path.join(tools, "bin/mine")];
+    const own = [path.join(stateDir, "wavesmith.log"), path.join(stateDir, "setup-progress.json")];
+    const ownTools = [path.join(tools, "node-v22.24.0/bin/node"), path.join(tools, "uv/uv"), path.join(tools, "bin/node")];
+    for (const file of [...unknown, ...own, ...ownTools, path.join(root, ".env")]) put(file);
+    fs.rmSync(path.join(tools, "bin/node"));
+    fs.symlinkSync(path.join(tools, "node-v22.24.0/bin/node"), path.join(tools, "bin/node"));
+    const io = fakeIo({ platform, home, root, stateDir });
+    // The command does not know where the songs are: nothing in .env names that folder.
+    io.remove = (file) => commitDelete(file, classifyDelete(file, { home, root, env: {} }));
+    try {
+      expect(await run(["uninstall"], io)).toBe(0);
+      for (const file of unknown) expect(fs.existsSync(file), file).toBe(true);
+      for (const file of own) expect(fs.existsSync(file), file).toBe(false);
+      for (const file of ownTools) expect(fs.existsSync(file), file).toBe(platform === "darwin");
+      expect(io.out).toContain(`${stateDir} stays, because there is more in it than Wavesmith's own files: songs\n`);
+      if (platform === "linux") {
+        expect(io.out).toContain(`${tools}/bin stays, because there is more in it than Wavesmith's own files: mine\n`);
+        expect(io.out).toContain(`${tools} stays, because there is more in it than Wavesmith's own files: bin, data\n`);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("nothing of it is left when there is nothing else, so it is never removed whole without a look", async () => {
+    const home = realTempDir("wavesmith-only-own-");
+    const stateDir = path.join(home, ".local/state/wavesmith");
+    const tools = path.join(home, ".local/share/wavesmith");
+    fs.mkdirSync(path.join(tools, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, "start.lock"), { recursive: true });
+    fs.symlinkSync("/nowhere", path.join(tools, "bin/pnpm"));
+    const io = fakeIo({ platform: "linux", home, root: path.join(home, "Wavesmith"), stateDir });
+    io.remove = (file) => commitDelete(file, classifyDelete(file, { home, root: io.root, env: {} }));
+    expect(await run(["uninstall"], io)).toBe(0);
+    expect(fs.existsSync(tools) || fs.existsSync(stateDir)).toBe(false);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("the settings files", () => {
+  /** The files, in the environment, and what DATA_DIR is then. `refused`: a shell would read it differently. */
+  const table: { name: string; files: Record<string, string>; env?: Record<string, string>; refused?: boolean }[] = [
+    { name: "plain", files: { ".env": "DATA_DIR=/a/b\n" } },
+    { name: "export line", files: { ".env": "export DATA_DIR=/a/b\n" } },
+    { name: "export line with more spaces and quotes", files: { ".env": "  export   DATA_DIR = '/a/b c'  \n" } },
+    { name: "spaces around =", files: { ".env": "DATA_DIR = /a/b  \n" } },
+    { name: "a colon", files: { ".env": "DATA_DIR: /a/b\n" } },
+    { name: "a comment behind it", files: { ".env": "DATA_DIR=/a/b # songs\n" } },
+    { name: "a # without a space", files: { ".env": "DATA_DIR=/a/b#c\n" } },
+    { name: "a # in quotes", files: { ".env": 'DATA_DIR="/a/b #c" # songs\n' } },
+    { name: "commented out", files: { ".env": "#DATA_DIR=/a/b\n# export DATA_DIR=/a/c\n" } },
+    { name: "the last line wins", files: { ".env": "DATA_DIR=/a/b\nexport DATA_DIR=/a/c\n" } },
+    { name: "an empty last line", files: { ".env": "DATA_DIR=/a/b\nDATA_DIR=\n" } },
+    { name: "backticks", files: { ".env": "DATA_DIR=`/a/b c`\n" } },
+    { name: "one quote", files: { ".env": "DATA_DIR='/a/b\nPORT=3000\n" } },
+    { name: "a quote in the name", files: { ".env": "DATA_DIR=\"/a/it's\"\n" } },
+    { name: "Windows lines", files: { ".env": "PORT=3000\r\nDATA_DIR=/a/b\r\n" } },
+    { name: "no line end", files: { ".env": "DATA_DIR=/a/b" } },
+    { name: "relative", files: { ".env": "DATA_DIR=./library\n" } },
+    { name: "$HOME", files: { ".env": "export DATA_DIR=$HOME/songs\n" } },
+    { name: "${HOME} in single quotes", files: { ".env": "DATA_DIR='${HOME}/songs'\n" } },
+    { name: "a name from the same file", files: { ".env": "MUSIC=/a/music\nDATA_DIR=${MUSIC}/songs\n" } },
+    { name: "a name that is set later", files: { ".env": "DATA_DIR=${MUSIC}/songs\nMUSIC=/a/music\n" } },
+    { name: "a name with another choice", files: { ".env": "DATA_DIR=${NOT_SET:-/a/other}/songs\n" } },
+    { name: "a name that is not set", files: { ".env": "DATA_DIR=/a$NOT_SET/b\n" } },
+    { name: "a name that stands for itself", files: { ".env": "PORT=3000\nDATA_DIR=$DATA_DIR/x\n" } },
+    { name: ".env.local wins", files: { ".env": "DATA_DIR=/a/b\n", ".env.local": "export DATA_DIR=/a/local\n" } },
+    { name: ".env.production is read", files: { ".env": "DATA_DIR=/a/b\n", ".env.production": "DATA_DIR=/a/p\n", ".env.development": "DATA_DIR=/a/d\n" } },
+    { name: ".env.production.local wins", files: { ".env.local": "DATA_DIR=/a/l\n", ".env.production.local": "DATA_DIR=/a/pl\n" } },
+    { name: "a name from a file that wins", files: { ".env": "DATA_DIR=$MUSIC/songs\nMUSIC=/a/env\n", ".env.local": "MUSIC=/a/local\n" } },
+    { name: "the environment wins", files: { ".env": "DATA_DIR=/a/b\n" }, env: { DATA_DIR: "/a/env" } },
+    { name: "an empty environment wins too, so it is the usual folder", files: { ".env": "DATA_DIR=/a/b\n" }, env: { DATA_DIR: "" } },
+    { name: "no file", files: {} },
+    { name: "a tilde", files: { ".env": "DATA_DIR=~/songs\n" }, refused: true },
+    { name: "a tilde in quotes", files: { ".env": 'export DATA_DIR="~/songs"\n' }, refused: true },
+    { name: "a $ in the name", files: { ".env": "DATA_DIR=/a/b\\$c\n" }, refused: true },
+  ];
+
+  it("an export line, and every other one, is read the same by the app, the command and the scripts", () => {
+    const dir = realTempDir("wavesmith-env-");
+    const repo = process.cwd();
+    const next = `
+      const { createRequire } = require("node:module");
+      const { loadEnvConfig } = createRequire(require.resolve("next/package.json"))("@next/env");
+      const quiet = { info() {}, error() {} };
+      loadEnvConfig(process.argv[1], false, quiet, true);
+      process.stdout.write(JSON.stringify(process.env.DATA_DIR || ""));`;
+    try {
+      table.forEach((row, index) => {
+        const folder = path.join(dir, String(index));
+        fs.mkdirSync(folder);
+        fs.symlinkSync(path.join(repo, "cli"), path.join(folder, "cli"));
+        for (const [name, text] of Object.entries(row.files)) fs.writeFileSync(path.join(folder, name), text);
+        const base = { PATH: process.env.PATH ?? "", HOME: "/home/ada b", ...row.env };
+        const env = base as unknown as NodeJS.ProcessEnv;
+        const app = JSON.parse(spawnSync(process.execPath, ["-e", next, folder], { cwd: repo, encoding: "utf8", env }).stdout) as string;
+        const files = readEnvFiles(folder, (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null));
+        const command = loadEnv(files, base);
+        expect(command.DATA_DIR ?? "", row.name).toBe(app);
+        const wanted = path.resolve(folder, app || "data");
+        expect(resolveConfiguredDir(folder, files, "DATA_DIR", "data", base), row.name).toBe(wanted);
+        expect(folderProblem(command) !== null, row.name).toBe(row.refused ?? false);
+        const script = `source ${repo}/scripts/use-node.sh; wavesmith_env "$1" production || exit 2; printf '%s' "\${DATA_DIR:-}"`;
+        const shell = spawnSync("bash", ["-euo", "pipefail", "-c", script, "-", folder], { encoding: "utf8", env });
+        expect(shell.status, row.name).toBe(row.refused ? 2 : 0);
+        if (row.refused) expect(shell.stderr, row.name).toContain("Fix: write the whole path");
+        else expect(shell.stdout, row.name).toBe(app);
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("with an export line, uninstall keeps the songs it names", async () => {
+    const io = fakeIo({ platform: "linux", stateDir: "/Users/ada/.local/state/wavesmith" });
+    io.written["/Users/ada/Wavesmith/.env"] = "export DATA_DIR=/Users/ada/.local/share/wavesmith/data\n";
+    expect(await run(["uninstall"], io)).toBe(0);
+    expect(io.out).toMatch(/Kept: .*\/Users\/ada\/\.local\/share\/wavesmith\/data,/);
+  });
+
+  it("a folder with two meanings stops start and uninstall, and doctor says so", async () => {
+    const io = fakeIo();
+    io.written["/Users/ada/Wavesmith/.env"] = "DATA_DIR=~/songs\n";
+    for (const command of ["start", "uninstall", "doctor"]) expect(await run([command], io), command).toBe(1);
+    expect(io.err.match(/Fix: write the whole path, from the first \/, for DATA_DIR/g)).toHaveLength(2);
+    expect(io.out).toContain("FAIL  Folders in .env");
+    expect(io.removed).toEqual([]);
+    expect(io.spawned).toBe(0);
+  });
+});
+
+describe("the questions of uninstall", () => {
+  /** Runs the real question in a real terminal. The answer comes after a pause. */
+  function ask(answer: string, seconds: number): { answer: string | null; ms: number; tty: boolean } {
+    const dir = realTempDir("wavesmith-ask-");
+    const file = path.join(dir, "ask.ts");
+    fs.writeFileSync(
+      file,
+      `import { realIo } from ${JSON.stringify(path.join(process.cwd(), "cli/real-io.ts"))};
+import fs from "node:fs";
+const io = realIo();
+const tty = io.isTty();
+const from = Date.now();
+const answer = io.prompt("Delete? [y/N] ");
+fs.writeFileSync(process.argv[2] as string, JSON.stringify({ answer, tty, ms: Date.now() - from }));
+`,
+    );
+    const out = path.join(dir, "out.json");
+    const command = `'${process.execPath}' --experimental-strip-types '${file}' '${out}'`;
+    const inTerminal = process.platform === "darwin" ? `script -q /dev/null ${command}` : `script -qec "${command}" /dev/null`;
+    try {
+      spawnSync("sh", ["-c", `(sleep ${seconds}; printf '${answer}'; sleep 1) | ${inTerminal}`], {
+        env: { ...process.env, HOME: dir, WAVESMITH_STATE_DIR: path.join(dir, "state") },
+        timeout: 20_000,
+      });
+      return JSON.parse(fs.readFileSync(out, "utf8")) as { answer: string | null; ms: number; tty: boolean };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each(["y", "n"])("waits for an answer in a real terminal: %s", (key) => {
+    const heard = ask(`${key}\\n`, 3);
+    expect(heard.tty).toBe(true);
+    expect(heard.answer?.trim()).toBe(key);
+    expect(heard.ms).toBeGreaterThan(1_000);
+  }, 30_000);
+
+  it("waits for an answer, and removes nothing when none comes", async () => {
+    for (const answers of [[null], ["y\n", null]]) {
+      const left = [...answers];
+      const io = fakeIo({ isTty: () => true, prompt: () => left.shift() ?? null });
+      expect(await run(["uninstall"], io)).toBe(1);
+      expect(io.err).toContain("There was no answer, so nothing was removed.");
+      expect(io.removed.filter((file) => !file.endsWith("wavesmith.pid"))).toEqual([]);
+    }
+    const piped = fakeIo();
+    expect(await run(["uninstall"], piped)).toBe(0);
+    expect(piped.out).toContain("There is no terminal to ask in, so your songs and the downloaded models are kept.");
+  });
+});
+
+describe("a song library built for another Node", () => {
+  it("built for another Node: start does not say ready, and doctor names the fix", async () => {
+    const io = fakeIo({ libraryLoads: () => false });
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.spawned).toBe(0);
+    expect(io.out).not.toContain("ready");
+    expect(io.err).toContain("Fix: wavesmith stop, then: cd ~/Wavesmith && ./scripts/install.sh\n");
+    expect(await run(["doctor"], io)).toBe(1);
+    expect(io.out).toContain("FAIL  Song library");
+  });
+
+  it("built for another Node: update builds it again, or stops with the fix", async () => {
+    let loads = false;
+    const io = fakeIo({ libraryLoads: () => loads });
+    const exec = io.exec;
+    io.exec = (command, args) => {
+      if (args[0] === "rebuild") loads = true;
+      return exec(command, args);
+    };
+    expect(await run(["update"], io)).toBe(0);
+    expect(io.execs.filter((step) => step.includes("rebuild"))).toEqual([["pnpm", "rebuild", "better-sqlite3"]]);
+    const broken = fakeIo({ libraryLoads: () => false });
+    expect(await run(["update"], broken)).toBe(1);
+    expect(broken.err).toContain("Fix: wavesmith stop, then: ");
+    expect(broken.execs.at(-1)).toEqual(["pnpm", "rebuild", "better-sqlite3"]);
+  });
+});
+
+describe("a corrected clock on Linux", () => {
+  const boot = "0f7c1c52-6d5e-4a7b-9f0e-1b2c3d4e5f60";
+  const program = { command: "node\0/w/cli/main.ts\0__supervise", executable: "/usr/bin/node" };
+  const copy = (startedAt: string, actual: Partial<ProcessIdentity>) => {
+    const io = fakeIo({ platform: "linux" });
+    const file = `${io.stateDir}/wavesmith.pid`;
+    io.written[file] = serializePid({ supervisorPid: 9, enginePid: null, appPid: null, port: 3000, startedAt, engineStartedAt: null, appStartedAt: null });
+    let living = true;
+    io.processIdentity = (pid) => (pid === 9 && living ? { ...program, startedAt: `${boot}:4242`, localStartedAt: "1700000001:4242", ...actual } : null);
+    io.pidAlive = () => living;
+    const signaled: number[] = [];
+    io.signal = (pid) => {
+      signaled.push(pid);
+      living = false;
+    };
+    return { io, file, signaled };
+  };
+
+  it("a moved boot time does not hide a running copy", async () => {
+    const now = copy(`${boot}:4242`, { localStartedAt: "1700000999:4242" });
+    expect(await run(["stop"], now.io)).toBe(0);
+    expect(now.signaled).toEqual([9]);
+    const older = copy("1700000001:4242", {});
+    expect(await run(["stop"], older.io)).toBe(0);
+    expect(older.signaled).toEqual([9]);
+  });
+
+  it("a moved boot time under an older record keeps the record, and says what to do", async () => {
+    for (const command of ["status", "stop", "start", "open", "update", "uninstall"]) {
+      const { io, file, signaled } = copy("1700000000:4242", {});
+      expect(await run([command], io), command).toBe(command === "status" ? 0 : 1);
+      expect(io.out + io.err, command).toContain("Fix: if you know that it is Wavesmith, end it: kill 9\n");
+      expect(io.out + io.err, command).not.toContain("time zone");
+      expect(signaled, command).toEqual([]);
+      expect(io.written[file], command).toBeDefined();
+      expect(io.spawned, command).toBe(0);
+    }
+  });
+
+  it("keeps the record when only a part of the copy could be stopped", async () => {
+    const { io, file, signaled } = copy(`${boot}:4242`, {});
+    const record = { supervisorPid: 9, enginePid: null, appPid: 11, port: 3000, startedAt: `${boot}:4242`, engineStartedAt: null, appStartedAt: `${boot}:4250` };
+    io.written[file] = serializePid(record);
+    const supervisor = io.processIdentity;
+    io.processIdentity = (pid) =>
+      pid === 11 ? { command: "next\0start", startedAt: `${boot}:4250`, executable: "/usr/bin/qemu-x86_64" } : supervisor(pid);
+    expect(await run(["stop"], io)).toBe(1);
+    expect(signaled).toEqual([9]);
+    expect(io.err).toContain("end it: kill 11\n");
+    expect(parsePid(io.written[file] ?? "")).toEqual(record);
+  });
+
+  it("a boot time says nothing about a different process", async () => {
+    const strangers: [string, Partial<ProcessIdentity>][] = [
+      ["1700000000:4243", {}], // Started at another moment.
+      [`${boot}:4243`, {}],
+      ["11111111-6d5e-4a7b-9f0e-1b2c3d4e5f60:4242", {}], // Before a restart of the computer.
+      ["1700000000:4242", { command: "sleep\x0060", executable: "/usr/bin/sleep" }],
+    ];
+    for (const [startedAt, actual] of strangers) {
+      const { io, signaled } = copy(startedAt, actual);
+      expect(await run(["stop"], io), startedAt).toBe(0);
+      expect(io.out, startedAt).toContain("Wavesmith is not running.");
+      expect(signaled, startedAt).toEqual([]);
+    }
+  });
+
+  it("keeps the record of a copy whose program has another name, as under an emulator", async () => {
+    const { io, file, signaled } = copy(`${boot}:4242`, { executable: "/usr/bin/qemu-x86_64" });
+    expect(await run(["stop"], io)).toBe(1);
+    expect(signaled).toEqual([]);
+    expect(io.written[file]).toBeDefined();
+    const actual = { ...program, startedAt: `${boot}:4242`, executable: "" };
+    expect(isUnprovenLinuxStart({ expectedStartedAt: `${boot}:4242`, marker: SUPERVISOR_MARKER, actual })).toBe(true);
+    expect(isOurProcess({ expectedStartedAt: `${boot}:4242`, marker: SUPERVISOR_MARKER, actual })).toBe(false);
+  });
+});
+
+describe("the engine's environment", () => {
+  it("sets the Mac's planning backend only on a Mac", () => {
+    expect(engineEnvironment({}, "darwin").ACESTEP_LM_BACKEND).toBe("mlx");
+    expect(engineEnvironment({}, "linux")).not.toHaveProperty("ACESTEP_LM_BACKEND");
+    expect(engineEnvironment({ ACESTEP_LM_BACKEND: "pt", VIRTUAL_ENV: "/x" }, "linux")).toEqual({
+      ACESTEP_LM_BACKEND: "pt",
+      ACESTEP_LM_MODEL_PATH: "acestep-5Hz-lm-1.7B",
+      TOKENIZERS_PARALLELISM: "false",
+    });
+  });
+});
+
 describe("uninstall leftovers", () => {
   it("boots out the login item even when launchctl fails", async () => {
     const io = fakeIo();
@@ -1393,6 +1982,7 @@ describe("uninstall leftovers", () => {
     const inspect = {
       realpath: (target: string) => fs.realpathSync(target),
       isSymlink: (target: string) => fs.lstatSync(target).isSymbolicLink(),
+      list: () => [],
     };
     try {
       const shown = planUninstall({
@@ -1405,7 +1995,7 @@ describe("uninstall leftovers", () => {
         engineDir: path.join(root, "engine", "ACE-Step-1.5"),
         inspect,
       });
-      expect(shown.remove).toContain(path.join(realState, "wavesmith"));
+      expect(shown.removeEmpty).toContain(path.join(realState, "wavesmith"));
       expect(shown.remove).not.toContain(secrets);
       const linked = planUninstall({
         root,

@@ -1,18 +1,11 @@
 /**
- * lib/setup-hints.ts — shell steps shown behind a details toggle.
+ * lib/setup-hints.ts — how to get a missing tool or model, shown behind a details toggle.
  *
- * Kept out of the CLI modules so client components can render the command
- * without pulling in node:child_process.
+ * Client components use it, so the command comes from /api/health. A paired phone gets
+ * none: it could not type it, and it would show a folder of this computer.
  */
-
-export const BASE_MODEL_SETUP =
-  "Run ./scripts/setup.sh, or from the engine folder: uv run acestep-download -m acestep-v15-base.";
-
-export const ALIGNER_SETUP =
-  "Run ./scripts/setup.sh (it creates .venv-align), or set ALIGN_PYTHON to a Python that has stable-ts installed.";
-
-export const PARTS_SETUP =
-  'Run ./scripts/setup.sh — or: uv tool install --python 3.12 --with "torchaudio<2.9" --with soundfile demucs==4.0.1';
-
-export const NOTES_SETUP =
-  'Run ./scripts/setup.sh — or: uv tool install --python 3.12 --with "setuptools<81" --with onnxruntime --with "scipy==1.11.4" "basic-pitch[onnx]"';
+export function setupHint(command: string | null | undefined): string {
+  return command
+    ? `Open Terminal and type wavesmith stop. Then paste this line and press Return: ${command}`
+    : "On the computer, stop Wavesmith and run its installer again. The Guide shows how.";
+}

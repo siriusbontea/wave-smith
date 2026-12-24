@@ -7,19 +7,22 @@ set -m # job control: each background job gets its own process group (cleanup re
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$ROOT/.env"
-  set +a
+# Linux: the installer keeps Node, pnpm and uv here.
+if [[ -d "${HOME}/.local/share/wavesmith/bin" ]]; then
+  export PATH="${HOME}/.local/share/wavesmith/bin:${PATH}"
 fi
+# shellcheck source=scripts/use-node.sh
+source "$ROOT/scripts/use-node.sh"
+wavesmith_need_node "$ROOT" || exit 1
+
+wavesmith_env "$ROOT" production || exit 1
 
 ENGINE_DIR="${ENGINE_DIR:-$ROOT/engine/ACE-Step-1.5}"
 APP_PORT="${PORT:-3000}"
 ENGINE_INIT_LM_MODEL="${ENGINE_INIT_LM_MODEL:-acestep-5Hz-lm-1.7B}"
 
 if [[ ! -d "$ENGINE_DIR/.venv" ]]; then
-  echo "Engine not set up — run scripts/setup.sh first." >&2
+  echo "The music engine is not installed. Run the installer again: cd $(printf '%q' "$ROOT") && ./scripts/install.sh" >&2
   exit 1
 fi
 
@@ -40,8 +43,9 @@ trap cleanup INT TERM
 (
   cd "$ENGINE_DIR"
   unset VIRTUAL_ENV
-  ACESTEP_LM_BACKEND=mlx \
-    ACESTEP_LM_MODEL_PATH="$ENGINE_INIT_LM_MODEL" \
+  # MLX is Apple's. Elsewhere the engine picks its own, or takes the one in .env.
+  if [[ "$(uname -s)" == "Darwin" ]]; then export ACESTEP_LM_BACKEND=mlx; fi
+  ACESTEP_LM_MODEL_PATH="$ENGINE_INIT_LM_MODEL" \
     TOKENIZERS_PARALLELISM=false \
     uv run acestep-api --host 127.0.0.1 --port 8001 2>&1 | sed 's/^/[engine] /'
 ) &

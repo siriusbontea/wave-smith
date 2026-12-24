@@ -15,7 +15,7 @@ export interface ProcessIdentity {
   /** NUL-separated argv when it comes from the OS. A space-joined string is split on spaces. */
   command: string;
   startedAt: string;
-  /** macOS only. The start time as older copies recorded it: local time, with no zone. */
+  /** The start time as older copies recorded it. macOS: local time, with no zone. Linux: by the clock. */
   localStartedAt?: string;
   /** Real executable path. A renamed argv still has to be this binary. */
   executable?: string;
@@ -44,7 +44,9 @@ export function commandHasMarker(command: string, marker: string): boolean {
 
 function executableBasename(executable: string): string {
   const parts = executable.split(/[/\\]/);
-  return parts[parts.length - 1] ?? executable;
+  const base = parts[parts.length - 1] ?? executable;
+  // Some Linux systems name the program nodejs or node-22, and node is only a link to it.
+  return /^node(js|-\d+)$/.test(base) ? "node" : base;
 }
 
 const EXECUTABLES: Record<string, readonly string[]> = {
@@ -109,6 +111,25 @@ export function isUnprovenLocalStart(input: {
   return isOurProgram(input.actual, input.marker) && !isOurProcess(input);
 }
 
+/** Older Linux records: the start of this boot by the clock, and the ticks since then. */
+const CLOCK_START = /^\d+:(\d+)$/;
+
+/**
+ * Linux. The process says what Wavesmith's says, but the record cannot prove it. Either the clock was
+ * corrected since an older record was written, or the program behind it is not one we know, as under
+ * an emulator. It must not be signalled, and its pid file must be kept.
+ */
+export function isUnprovenLinuxStart(input: {
+  expectedStartedAt: string;
+  marker: string;
+  actual: ProcessIdentity | null;
+}): boolean {
+  const ticks = /^[0-9a-f-]+:(\d+)$/.exec(input.actual?.startedAt ?? "")?.[1];
+  if (!input.actual || !ticks || isOurProcess(input)) return false;
+  if (!commandHasMarker(input.actual.command, input.marker)) return false;
+  return input.expectedStartedAt === input.actual.startedAt || CLOCK_START.exec(input.expectedStartedAt)?.[1] === ticks;
+}
+
 /** Field 22 of /proc/pid/stat, after the comm field which may contain spaces and parentheses. */
 export function parseProcStatStart(stat: string): string | null {
   const end = stat.lastIndexOf(")");
@@ -138,7 +159,8 @@ export function parseKernProcStart(text: string): string | null {
 
 /**
  * The same reader records the pid file and checks it later.
- * Linux uses boot time plus start ticks. macOS uses `ps` lstart in UTC, so a
+ * Linux uses the id of this boot plus the ticks since it. The boot time in /proc/stat is worked out from
+ * the clock, so it moves when the clock is corrected. macOS uses `ps` lstart in UTC, so a
  * laptop that changes time zone still reads the same text.
  * Mixing the two formats would look like a mismatch, so a box with /proc never falls through to ps.
  */
@@ -154,17 +176,43 @@ function readProcIdentity(pid: number): ProcessIdentity | null {
     if (argv.length === 0) return null;
     const ticks = parseProcStatStart(fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
     const btime = parseBtime(fs.readFileSync("/proc/stat", "utf8"));
-    if (!ticks || !btime) return null;
+    const boot = bootId() ?? btime;
+    if (!ticks || !btime || !boot) return null;
     let executable = "";
     try {
       executable = fs.realpathSync(`/proc/${pid}/exe`);
     } catch {
-      executable = "";
+      executable = replacedExecutable(pid);
     }
-    return { command: argv.join("\0"), startedAt: `${btime}:${ticks}`, executable };
+    return { command: argv.join("\0"), startedAt: `${boot}:${ticks}`, localStartedAt: `${btime}:${ticks}`, executable };
   } catch {
     return null;
   }
+}
+
+function bootId(): string | null {
+  try {
+    const id = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    return /^[0-9a-f-]+$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An update of Node replaces the program while it runs. The kernel then names it
+ * "/usr/bin/node (deleted)", which is no file any more, but still what is running.
+ */
+function replacedExecutable(pid: number): string {
+  try {
+    return parseDeletedExecutable(fs.readlinkSync(`/proc/${pid}/exe`));
+  } catch {
+    return "";
+  }
+}
+
+export function parseDeletedExecutable(link: string): string {
+  return link.endsWith(" (deleted)") ? link.slice(0, -" (deleted)".length) : "";
 }
 
 function readPsIdentity(pid: number): ProcessIdentity | null {

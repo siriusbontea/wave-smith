@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-# scripts/install.sh — one command for a Mac.
+# scripts/install.sh — one command for a Mac, or for Linux (Debian and Ubuntu first).
 # Safe to re-run. Each step says what it is doing.
+#
+#   ./scripts/install.sh           the app, the music engine and its models
+#   ./scripts/install.sh --demo    the app only, in demo mode: no engine, no 10 GB download
+#
+# Which folder: WAVESMITH_HOME when it is set, else the copy this file is in, else ~/Wavesmith.
+# A copy installed with --demo stays one until MOCK_ENGINE=1 is deleted from its .env.
+# WAVESMITH_REPO names another git address to install from.
+#
 # The body is inside main and runs only from the last line, so a short download does nothing.
-# The only remote script this runs is the official Homebrew installer, pinned to a commit.
+# On a Mac, the only remote script this runs is the official Homebrew installer, pinned to a commit.
+# On Linux it runs no remote script. Node, pnpm and uv go into ~/.local/share/wavesmith, each
+# checked against a SHA before it is used. What that proves is in docs/LINUX_CUDA.md.
 #
 # Homebrew pin: 7986efac25016e41eed7e471666140c06f9d97cf
 # When that installer changes, look up the new commit at
@@ -12,6 +22,16 @@ set -euo pipefail
 
 DEST=""
 progress=""
+tmp=""
+
+# Linux only. pnpm: one file for every processor. The sum is npm's own, in hex:
+#   npm view pnpm@<version> dist.integrity
+# uv: the sums are in the .sha256 files beside each release on GitHub.
+PNPM_VERSION="11.29.1"
+PNPM_SHA512="c13adfdbf6ba9addb9714ca4dc9538819d49c16ed3f142ff1d509c259df825378f6884aa6c673b0c67ded5d08e7ca5e052393a4d638f72ef3981472989836c73"
+UV_VERSION="0.14.0"
+UV_SHA256_AARCH64="8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
+UV_SHA256_X86_64="5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
 
 # WAVESMITH_DF_BEGIN
 # Available is the field before the Capacity percentage, so a filesystem name
@@ -30,8 +50,164 @@ free_kb_from_df() {
 }
 # WAVESMITH_DF_END
 
+# WAVESMITH_DEST_BEGIN
+is_wavesmith_copy() {
+  [[ -f "$1/scripts/setup.sh" && -f "$1/cli/main.ts" ]] && grep -q '"name": "wavesmith"' "$1/package.json" 2>/dev/null
+}
+
+# Sets DEST. $1 is this file, or empty when it is piped into bash.
+# A copy without .git (a downloaded ZIP) counts too: the app names that folder when it
+# says to run the installer again.
+choose_dest() {
+  local here=""
+  if [[ -n "${1:-}" && -f "$1" ]]; then
+    here="$(cd "$(dirname "$1")/.." && pwd)"
+    if [[ ! ( -f "$here/scripts/setup.sh" && -d "$here/.git" ) ]] && ! is_wavesmith_copy "$here"; then
+      here=""
+    fi
+  fi
+  DEST="${WAVESMITH_HOME:-${here:-${HOME}/Wavesmith}}"
+  if [[ "$DEST" != /* ]]; then
+    local whole="$PWD/$DEST"
+    # shellcheck disable=SC2088
+    if [[ "$DEST" == "~" || "$DEST" == "~/"* ]]; then whole="${HOME}${DEST#\~}"; fi
+    printf '❌ WAVESMITH_HOME is %s. Write the whole path of the folder, from the first /, for example:\n     WAVESMITH_HOME=%q\nNothing was changed.\n' "$DEST" "$whole" >&2
+    return 1
+  fi
+  while [[ "$DEST" == ?*/ ]]; do DEST="${DEST%/}"; done
+  if [[ -n "$here" && "$DEST" != "$here" ]]; then
+    printf '   WAVESMITH_HOME is set, so this works on %s, not on %s.\n' "$DEST" "$here"
+  fi
+}
+
+# The real place of a path. The last parts may not exist yet.
+real_place() {
+  local dir="$1" rest=""
+  if [[ "$dir" != /* ]]; then dir="$PWD/$dir"; fi
+  while [[ "$dir" == ?*/ ]]; do dir="${dir%/}"; done
+  # Each turn takes a part away, and what is left in the end is /, which is a folder.
+  while [[ ! -d "$dir" ]]; do
+    rest="/${dir##*/}$rest"
+    dir="${dir%/*}"
+    dir="${dir:-/}"
+  done
+  dir="$(cd "$dir" && pwd -P)"
+  printf '%s%s\n' "${dir%/}" "$rest"
+}
+
+# DATA_DIR or ENGINE_DIR ($1) as a whole path. The copy's own reader of .env knows it, once there is
+# a copy and a Node. Before that, only the environment can say it. $2 is the usual folder.
+configured_dir() {
+  if [[ -f "$DEST/cli/env-shell.ts" ]] && wavesmith_path && wavesmith_use_node; then
+    node --disable-warning=ExperimentalWarning --experimental-strip-types "$DEST/cli/env-shell.ts" production "$DEST" "$1"
+    return
+  fi
+  local value="${!1:-$2}"
+  if [[ "$value" != /* ]]; then value="$DEST/${value#./}"; fi
+  printf '%s\n' "$value"
+}
+
+# Linux. The installer's tools and the log have folders of their own, which uninstall removes. Says what
+# is wrong, and returns 0, when Wavesmith itself, its songs or its engine are to be in one of them.
+in_own_folder() {
+  local what place own
+  for what in "" DATA_DIR ENGINE_DIR; do
+    case "$what" in
+      "") place="$DEST" ;;
+      DATA_DIR) place="$(configured_dir DATA_DIR data 2>&1)" ;;
+      ENGINE_DIR) place="$(configured_dir ENGINE_DIR engine/ACE-Step-1.5 2>&1)" ;;
+    esac || { printf '%s\n' "$place"; return 0; }
+    for own in "${HOME}/.local/share/wavesmith" "${WAVESMITH_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/wavesmith}"; do
+      if [[ "$(real_place "$place")/" == "$(real_place "$own")/"* ]]; then
+        printf '%s is in %s. That folder is for the tools and the log of Wavesmith, and uninstall removes it. ' "$place" "$own"
+        if [[ -z "$what" ]]; then
+          printf 'Move this copy of Wavesmith to another folder, for example ~/Wavesmith, and run the installer there.\n'
+        else
+          printf 'Move that folder, if it is there already, to for example ~/Wavesmith-files. Change %s in %s to the new place, then run the installer again.\n' "$what" "$DEST/.env"
+        fi
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# Installed with --demo, and MOCK_ENGINE=1 is still there. One set by hand does not count.
+DEMO_NOTE="# Demo mode, set by the installer. To use a music engine, delete the next line."
+keeps_demo() {
+  [[ -f "$1" ]] && grep -qxF "$DEMO_NOTE" "$1" && [[ "$(grep '^MOCK_ENGINE=' "$1" | tail -1)" == "MOCK_ENGINE=1" ]]
+}
+
+set_demo() {
+  local kept
+  kept="$(grep -vxF "$DEMO_NOTE" "$1" | grep -v '^MOCK_ENGINE=' || true)"
+  printf '%s\n\n%s\nMOCK_ENGINE=1\n' "$kept" "$DEMO_NOTE" >"$1"
+}
+# WAVESMITH_DEST_END
+
+# WAVESMITH_NODE_BEGIN
+# What pnpm needs. The wavesmith command itself needs 22.6.
+WAVESMITH_NODE_MIN="22.13"
+
+# True when version $1 is $2 or newer. v22.9.0 is older than 22.13.
+wavesmith_at_least() {
+  local have="${1#v}." want="${2#v}." a b _
+  for _ in 1 2 3; do
+    a="${have%%.*}" b="${want%%.*}"
+    have="${have#*.}" want="${want#*.}"
+    a="${a:-0}" b="${b:-0}"
+    [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] || return 1
+    if [[ "$a" -gt "$b" ]]; then return 0; fi
+    if [[ "$a" -lt "$b" ]]; then return 1; fi
+  done
+}
+
+# The places the wavesmith command looks in, the first one last. Later shells may not have them on PATH.
+wavesmith_path() {
+  local dir
+  for dir in "${HOME}/.local/bin" /opt/homebrew/bin /usr/local/bin \
+    /opt/homebrew/opt/python@3.12/bin /usr/local/opt/python@3.12/bin; do
+    if [[ -d "$dir" ]]; then PATH="$dir:$PATH"; fi
+  done
+  # Prefer the Node 22 keg without replacing another Node on the Mac.
+  if [[ -x /opt/homebrew/opt/node@22/bin/node ]]; then
+    PATH="/opt/homebrew/opt/node@22/bin:$PATH"
+  elif [[ -x /usr/local/opt/node@22/bin/node ]]; then
+    PATH="/usr/local/opt/node@22/bin:$PATH"
+  fi
+  # Linux: the installer keeps Node, pnpm and uv here.
+  if [[ -d "${HOME}/.local/share/wavesmith/bin" ]]; then PATH="${HOME}/.local/share/wavesmith/bin:$PATH"; fi
+  export PATH
+}
+
+# Makes node the first one on PATH that is new enough, else (on a Mac) one in Homebrew's folders.
+# PATH stays as it is when the first Node will do. When none will, returns 1, with what there is
+# in WAVESMITH_NODE_OLD.
+wavesmith_use_node() {
+  local rest="${PATH}:" dir version
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    rest+="/opt/homebrew/opt/node@22/bin:/usr/local/opt/node@22/bin:/opt/homebrew/bin:/usr/local/bin:"
+  fi
+  WAVESMITH_NODE_OLD=""
+  while [[ -n "$rest" ]]; do
+    dir="${rest%%:*}"
+    rest="${rest#*:}"
+    [[ -n "$dir" && -f "$dir/node" && -x "$dir/node" ]] || continue
+    version="$("$dir/node" --version 2>/dev/null)" || version=""
+    if wavesmith_at_least "$version" "$WAVESMITH_NODE_MIN"; then
+      if [[ -n "$WAVESMITH_NODE_OLD" ]] || ! command -v node >/dev/null 2>&1; then export PATH="$dir:$PATH"; fi
+      hash -r
+      return 0
+    fi
+    WAVESMITH_NODE_OLD="${WAVESMITH_NODE_OLD:-$dir/node (${version:-it does not run})}"
+  done
+  return 1
+}
+# WAVESMITH_NODE_END
+
 cleanup() {
   local status=$?
+  [[ -z "${tmp:-}" ]] || rm -rf "$tmp"
   if [[ -n "${progress:-}" && -n "${DEST:-}" && -x "$DEST/scripts/mark-setup-stopped.sh" ]]; then
     "$DEST/scripts/mark-setup-stopped.sh" "$progress" || true
   fi
@@ -50,123 +226,288 @@ main() {
   fail() { printf '❌ %s\n' "$1" >&2; exit 1; }
 
   trap cleanup EXIT
+  # Where a later shell of this person looks for the wavesmith command's Node.
+  local person_path="$PATH"
 
-  if [[ "$(uname -s)" != "Darwin" ]]; then
-    fail "This installer is for a Mac. On Linux, clone the repo and run scripts/setup.sh. See docs/LINUX_CUDA.md."
-  fi
+  local demo=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --demo) demo=1 ;;
+      *) fail "Unknown option: ${arg}. The only one is --demo, which installs the app without the music engine." ;;
+    esac
+  done
 
-  step "Checking Homebrew"
-  if ! command -v brew >/dev/null 2>&1; then
-    if [[ -x /opt/homebrew/bin/brew ]]; then
-      # shellcheck disable=SC1091
-      eval "$(/opt/homebrew/bin/brew shellenv)"
-    elif [[ -x /usr/local/bin/brew ]]; then
-      # shellcheck disable=SC1091
-      eval "$(/usr/local/bin/brew shellenv)"
-    fi
-  fi
-  if ! command -v brew >/dev/null 2>&1; then
-    step "Installing Homebrew from the official installer"
-    # Pinned commit, not HEAD. See the note at the top of this file.
-    local homebrew_sha="7986efac25016e41eed7e471666140c06f9d97cf"
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL --proto '=https' --tlsv1.2 "https://raw.githubusercontent.com/Homebrew/install/${homebrew_sha}/install.sh")"
-    if [[ -x /opt/homebrew/bin/brew ]]; then
-      # shellcheck disable=SC1091
-      eval "$(/opt/homebrew/bin/brew shellenv)"
-    elif [[ -x /usr/local/bin/brew ]]; then
-      # shellcheck disable=SC1091
-      eval "$(/usr/local/bin/brew shellenv)"
-    fi
-  fi
-  command -v brew >/dev/null 2>&1 || fail "Homebrew is still missing."
-  note "Homebrew $(brew --version | head -1)"
+  local os computer
+  os="$(uname -s)"
+  case "$os" in
+    Darwin) computer="This Mac" ;;
+    Linux) computer="This computer" ;;
+    *) fail "Wavesmith runs on a Mac and on Linux. This is ${os}." ;;
+  esac
 
-  ensure_pkg() {
-    local cmd="$1"
-    local pkg="$2"
-    if command -v "$cmd" >/dev/null 2>&1; then
-      note "$cmd is already installed"
-    else
-      step "Installing $pkg"
-      brew install "$pkg"
-    fi
-  }
-
-  prepend_node22() {
-    local prefix=""
-    if command -v brew >/dev/null 2>&1; then
-      prefix="$(brew --prefix node@22 2>/dev/null || true)"
-    fi
-    if [[ -z "$prefix" || ! -d "$prefix/bin" ]]; then
-      if [[ -d /opt/homebrew/opt/node@22/bin ]]; then
-        prefix="/opt/homebrew/opt/node@22"
-      elif [[ -d /usr/local/opt/node@22/bin ]]; then
-        prefix="/usr/local/opt/node@22"
+  if [[ "$os" == "Darwin" ]]; then
+    step "Checking Homebrew"
+    if ! command -v brew >/dev/null 2>&1; then
+      if [[ -x /opt/homebrew/bin/brew ]]; then
+        # shellcheck disable=SC1091
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+      elif [[ -x /usr/local/bin/brew ]]; then
+        # shellcheck disable=SC1091
+        eval "$(/usr/local/bin/brew shellenv)"
       fi
     fi
-    if [[ -n "$prefix" && -d "$prefix/bin" ]]; then
-      export PATH="${prefix}/bin:${PATH}"
+    if ! command -v brew >/dev/null 2>&1; then
+      step "Installing Homebrew from the official installer"
+      # Pinned commit, not HEAD. See the note at the top of this file.
+      local homebrew_sha="7986efac25016e41eed7e471666140c06f9d97cf"
+      NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL --proto '=https' --tlsv1.2 "https://raw.githubusercontent.com/Homebrew/install/${homebrew_sha}/install.sh")"
+      if [[ -x /opt/homebrew/bin/brew ]]; then
+        # shellcheck disable=SC1091
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+      elif [[ -x /usr/local/bin/brew ]]; then
+        # shellcheck disable=SC1091
+        eval "$(/usr/local/bin/brew shellenv)"
+      fi
     fi
-  }
+    command -v brew >/dev/null 2>&1 || fail "Homebrew is still missing."
+    note "Homebrew $(brew --version | head -1)"
 
-  step "Checking Node.js 22 or newer"
-  if ! command -v node >/dev/null 2>&1; then
-    step "Installing Node.js 22"
-    brew install node@22
-    prepend_node22
-    if ! command -v node >/dev/null 2>&1; then
-      brew link node@22 || fail "Node.js 22 installed, but the node command is still missing. Open a new Terminal window and run the installer again."
-    fi
-  else
-    local major
-    major="$(node -p 'process.versions.node.split(".")[0]')"
-    if [[ "$major" -lt 22 ]]; then
-      step "Installing Node.js 22 (this Mac has Node ${major}). Your other Node stays in place."
+    ensure_pkg() {
+      local cmd="$1"
+      local pkg="$2"
+      if command -v "$cmd" >/dev/null 2>&1; then
+        note "$cmd is already installed"
+      else
+        step "Installing $pkg"
+        brew install "$pkg"
+      fi
+    }
+
+    prepend_node22() {
+      local prefix=""
+      if command -v brew >/dev/null 2>&1; then
+        prefix="$(brew --prefix node@22 2>/dev/null || true)"
+      fi
+      if [[ -z "$prefix" || ! -d "$prefix/bin" ]]; then
+        if [[ -d /opt/homebrew/opt/node@22/bin ]]; then
+          prefix="/opt/homebrew/opt/node@22"
+        elif [[ -d /usr/local/opt/node@22/bin ]]; then
+          prefix="/usr/local/opt/node@22"
+        fi
+      fi
+      if [[ -n "$prefix" && -d "$prefix/bin" ]]; then
+        export PATH="${prefix}/bin:${PATH}"
+      fi
+    }
+
+    # The same Node as the wavesmith command will find, which is not always the first one in this shell.
+    use_command_node() {
+      local found
+      found="$(PATH="$person_path" && wavesmith_path && wavesmith_use_node && command -v node)" || return 1
+      export PATH="$(dirname "$found"):${PATH}"
+      hash -r
+    }
+
+    step "Checking Node.js ${WAVESMITH_NODE_MIN} or newer"
+    if ! use_command_node; then
+      if command -v node >/dev/null 2>&1; then
+        step "Installing Node.js 22 (this Mac has Node $(node --version)). Your other Node stays in place."
+      else
+        step "Installing Node.js 22"
+      fi
       brew install node@22
       prepend_node22
-    else
-      note "Node $(node --version)"
-    fi
-  fi
-  prepend_node22
-  if command -v node >/dev/null 2>&1; then
-    local node_major
-    node_major="$(node -p 'process.versions.node.split(".")[0]')"
-    if [[ "$node_major" -lt 22 ]]; then
-      fail "Wavesmith still sees Node ${node_major}. Node 22 is installed beside it. Open a new Terminal window and run the installer again."
+      if ! use_command_node; then
+        # Homebrew in a folder of its own: only a link makes this Node visible to the command.
+        brew link node@22 && use_command_node ||
+          fail "Node.js 22 is installed, but the wavesmith command would not find it. Open a new Terminal window and run the installer again."
+      fi
     fi
     note "Using Node $(node --version)"
-  fi
 
-  ensure_pkg pnpm pnpm
-  ensure_pkg uv uv
-  ensure_pkg ffmpeg ffmpeg
-  ensure_pkg git git
+    ensure_pkg pnpm pnpm
+    ensure_pkg uv uv
+    ensure_pkg ffmpeg ffmpeg
+    ensure_pkg git git
 
-  if ! command -v python3.12 >/dev/null 2>&1; then
-    step "Installing Python 3.12"
-    brew install python@3.12
-  fi
-  local pyprefix
-  pyprefix="$(brew --prefix python@3.12 2>/dev/null || true)"
-  if [[ -n "$pyprefix" && -d "$pyprefix/bin" ]]; then
-    export PATH="${pyprefix}/bin:${PATH}"
-  fi
-  if command -v python3.12 >/dev/null 2>&1; then
-    note "$(python3.12 --version)"
+    if ! command -v python3.12 >/dev/null 2>&1; then
+      step "Installing Python 3.12"
+      brew install python@3.12
+    fi
+    local pyprefix
+    pyprefix="$(brew --prefix python@3.12 2>/dev/null || true)"
+    if [[ -n "$pyprefix" && -d "$pyprefix/bin" ]]; then
+      export PATH="${pyprefix}/bin:${PATH}"
+    fi
+    if command -v python3.12 >/dev/null 2>&1; then
+      note "$(python3.12 --version)"
+    else
+      note "python3.12 is not on PATH yet. uv can still fetch Python 3.12 during setup."
+    fi
+
+    choose_dest "${BASH_SOURCE[0]:-}" || exit 1
+    if keeps_demo "$DEST/.env"; then demo=1; fi
   else
-    note "python3.12 is not on PATH yet. uv can still fetch Python 3.12 during setup."
-  fi
+    choose_dest "${BASH_SOURCE[0]:-}" || exit 1
+    if keeps_demo "$DEST/.env"; then demo=1; fi
 
-  if [[ -z "${WAVESMITH_HOME:-}" && -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [[ -f "$script_dir/setup.sh" && -d "$(dirname "$script_dir")/.git" ]]; then
-      DEST="$(cd "$script_dir/.." && pwd)"
+    if [[ "$EUID" -eq 0 ]] && [[ ! -O "$HOME" || ( -e "$DEST" && ! -O "$DEST" ) ]]; then
+      fail "Run the installer without sudo. Otherwise you could not change the files it puts in your folders."
+    fi
+    local own_folder
+    if own_folder="$(in_own_folder)"; then fail "$own_folder"; fi
+    local node_arch uv_arch uv_sha
+    case "$(uname -m)" in
+      x86_64 | amd64) node_arch="x64" uv_arch="x86_64" uv_sha="$UV_SHA256_X86_64" ;;
+      aarch64 | arm64) node_arch="arm64" uv_arch="aarch64" uv_sha="$UV_SHA256_AARCH64" ;;
+      *) fail "Wavesmith needs a 64-bit Intel, AMD or ARM processor. This one is $(uname -m)." ;;
+    esac
+
+    step "Checking the programs Wavesmith needs from the system"
+    local missing=()
+    command -v curl >/dev/null 2>&1 || missing+=(curl ca-certificates)
+    command -v git >/dev/null 2>&1 || missing+=(git)
+    command -v tar >/dev/null 2>&1 || missing+=(tar)
+    command -v gzip >/dev/null 2>&1 || missing+=(gzip)
+    # Demo mode plays one ready-made clip and converts nothing.
+    if [[ "$demo" -eq 0 ]] && ! { command -v ffmpeg && command -v ffprobe; } >/dev/null 2>&1; then missing+=(ffmpeg); fi
+    if [[ "${#missing[@]}" -eq 0 ]]; then
+      note "All of them are installed"
+    elif ! command -v apt-get >/dev/null 2>&1; then
+      fail "These programs are missing: ${missing[*]}. Install them with your system's package manager, then run the installer again. It can only do that itself on Debian and Ubuntu."
+    else
+      local admin=()
+      if [[ "$EUID" -ne 0 ]]; then
+        # -n: never stop at a password question. The person gets the line to type instead.
+        if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+          admin=(sudo -n)
+        else
+          printf '   These programs are missing: %s\n' "${missing[*]}" >&2
+          printf '   Installing them needs an administrator. Type this line, then run the installer again:\n\n' >&2
+          printf '     sudo apt-get update && sudo apt-get install -y %s\n\n' "${missing[*]}" >&2
+          fail "Nothing was installed."
+        fi
+      fi
+      step "Installing ${missing[*]}"
+      "${admin[@]}" apt-get -o DPkg::Lock::Timeout=120 update </dev/null &&
+        "${admin[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "${missing[@]}" </dev/null ||
+        fail "Those programs could not be installed. The lines above say why. Run the installer again when that is solved."
+    fi
+
+    # Every script of Wavesmith looks in this folder first, so nothing depends on the person's shell.
+    local tools="${HOME}/.local/share/wavesmith"
+    export PATH="${tools}/bin:${HOME}/.local/bin:${PATH}"
+    mkdir -p "$tools/bin" && tmp="$(mktemp -d "$tools/download.XXXXXX")" ||
+      fail "Could not write to ${tools}."
+
+    # $1 address, $2 file
+    download() {
+      curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 3 -o "$2" "$1" ||
+        fail "Could not download $1. Check the internet connection and the free disk space, then run the installer again."
+    }
+    # $1 file, $2 the sum it must have, $3 sha256sum or sha512sum
+    must_match() {
+      [[ -n "$2" && "$("$3" <"$1")" == "$2  -" ]] ||
+        fail "A download was damaged or changed on the way ($(basename "$1")), so it was not used. Run the installer again."
+    }
+    # $1 archive, $2 folder. Unpacked beside its place, then moved there, so a stopped run leaves no half of it.
+    unpack() {
+      mkdir "$tmp/unpacked" && tar -xzf "$1" -C "$tmp/unpacked" --strip-components 1 --no-same-owner &&
+        rm -rf "$2" && mv "$tmp/unpacked" "$2" ||
+        fail "Could not unpack $(basename "$1"). Check the free disk space, then run the installer again."
+    }
+    # Puts the newest Node 22 in $tmp/node, checked and tried. Nothing is there afterwards when $1, the
+    # version in use, is that one already.
+    fetch_node() {
+      local url="https://nodejs.org/dist/latest-v22.x" file version
+      download "$url/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
+      file="$(grep -oE "node-v22\.[0-9]+\.[0-9]+-linux-${node_arch}\.tar\.gz\$" "$tmp/SHASUMS256.txt" | head -1 || true)"
+      [[ -n "$file" ]] || fail "nodejs.org has no Node.js 22 for this processor."
+      version="${file#node-}"
+      version="${version%%-*}"
+      if [[ -n "${1:-}" ]] && wavesmith_at_least "$1" "$version"; then return 0; fi
+      download "$url/$file" "$tmp/$file"
+      must_match "$tmp/$file" "$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHASUMS256.txt")" sha256sum
+      unpack "$tmp/$file" "$tmp/node"
+      [[ "$("$tmp/node/bin/node" --version 2>/dev/null || true)" == "$version" ]] ||
+        fail "Node.js was downloaded, but it does not run here. It needs a system with glibc 2.28 or newer. Alpine and other musl systems are not supported."
+    }
+    # A folder for each version, so the one in use is whole until the link moves to the next.
+    place_node() {
+      local home_of_node
+      home_of_node="$tools/node-$("$tmp/node/bin/node" --version)"
+      rm -rf "$home_of_node" && mv "$tmp/node" "$home_of_node" && link_node "$home_of_node"
+    }
+    link_node() {
+      rm -f "$tmp/link" && ln -s "$1/bin/node" "$tmp/link" && mv -f "$tmp/link" "$tools/bin/node" && hash -r
+    }
+
+    step "Checking Node.js ${WAVESMITH_NODE_MIN} or newer"
+    if ! wavesmith_use_node; then
+      step "Downloading Node.js 22 for Wavesmith. Any other Node stays in place."
+      fetch_node
+      place_node || fail "Could not put Node.js in ${tools}. Check the free disk space, then run the installer again."
+    elif [[ "$(command -v node)" != "$tools/bin/node" ]]; then
+      # A Node from nvm and the like is only found in some shells. Remember this one.
+      ln -sfn "$(node -p process.execPath)" "$tools/bin/node"
+    fi
+    export PATH="${tools}/bin:${PATH}"
+    hash -r
+    note "Using Node $(node --version)"
+
+    if [[ ! -f "$tools/pnpm-$PNPM_VERSION/bin/pnpm.mjs" ]]; then
+      step "Downloading pnpm ${PNPM_VERSION} for Wavesmith"
+      download "https://registry.npmjs.org/pnpm/-/pnpm-$PNPM_VERSION.tgz" "$tmp/pnpm.tgz"
+      must_match "$tmp/pnpm.tgz" "$PNPM_SHA512" sha512sum
+      unpack "$tmp/pnpm.tgz" "$tools/pnpm-$PNPM_VERSION"
+    fi
+    chmod +x "$tools/pnpm-$PNPM_VERSION/bin/pnpm.mjs"
+    ln -sfn "$tools/pnpm-$PNPM_VERSION/bin/pnpm.mjs" "$tools/bin/pnpm"
+    hash -r
+    note "Using pnpm $(pnpm --version)"
+
+    if [[ "$demo" -eq 0 ]]; then
+      if ! command -v uv >/dev/null 2>&1; then
+        step "Downloading uv ${UV_VERSION} for Wavesmith"
+        download "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$uv_arch-unknown-linux-gnu.tar.gz" "$tmp/uv.tar.gz"
+        must_match "$tmp/uv.tar.gz" "$uv_sha" sha256sum
+        unpack "$tmp/uv.tar.gz" "$tools/uv"
+        ln -sfn "$tools/uv/uv" "$tools/bin/uv"
+      elif [[ "$(command -v uv)" != "$tools/bin/uv" ]]; then
+        ln -sfn "$(command -v uv)" "$tools/bin/uv"
+      fi
+      note "$(uv --version)"
     fi
   fi
-  DEST="${DEST:-${WAVESMITH_HOME:-${HOME}/Wavesmith}}"
   local repo="${WAVESMITH_REPO:-https://github.com/siriusbontea/wave-smith.git}"
+
+  # The page of a setup that failed is still open on port 3000, running the files that change next.
+  if [[ -x "$DEST/scripts/setup-ui.sh" ]]; then "$DEST/scripts/setup-ui.sh" stop || true; fi
+  local previous_node=""
+  if [[ "$os" == "Linux" ]]; then
+    if [[ -d "$DEST/node_modules" ]]; then
+      case "$("$DEST/scripts/wavesmith" status 2>/dev/null || true)" in
+        *"Wavesmith is running."* | *"may still be running"*)
+          fail "Wavesmith is running. Type wavesmith stop, then run the installer again." ;;
+      esac
+    fi
+    # Wavesmith's own Node gets the updates of Node 22 here. A Node of the person's is their own business.
+    local linked now_node problem
+    linked="$(readlink "$tools/bin/node" || true)"
+    if [[ "$linked" == "$tools/node"* && ! -e "$tmp/SHASUMS256.txt" ]]; then
+      now_node="$(node --version)"
+      if ! problem="$(fetch_node "$now_node" 2>&1)"; then
+        note "Node stays at ${now_node}. Looking for a newer one did not work: ${problem##*❌ }"
+      elif [[ -e "$tmp/node" ]]; then
+        if place_node; then
+          previous_node="${linked%/bin/node}"
+          note "Updated Wavesmith's own Node from ${now_node} to $(node --version)"
+        else
+          note "Node stays at ${now_node}. The newer one could not be put in ${tools}."
+        fi
+      fi
+    fi
+  fi
 
   if [[ -d "$DEST/.git" ]]; then
     step "Updating ${DEST}"
@@ -175,18 +516,27 @@ main() {
     else
       git -C "$DEST" pull --ff-only || note "Could not fast-forward. Continuing with this checkout."
     fi
+  elif is_wavesmith_copy "$DEST"; then
+    step "Using the copy in ${DEST}"
+    note "It has no .git folder, so it is not updated. Its files are used as they are."
   elif [[ -e "$DEST" ]]; then
     fail "${DEST} exists and is not a Wavesmith checkout. Move it aside and run the installer again."
   else
     step "Cloning Wavesmith into ${DEST}"
     git clone "$repo" "$DEST"
   fi
+  if [[ "$os" == "Linux" ]] && ! is_wavesmith_copy "$DEST"; then
+    fail "The copy in ${DEST} is not complete. Move it aside and run the installer again."
+  fi
+  # Again, now that there surely is a Node to read .env with.
+  if [[ "$os" == "Linux" ]] && own_folder="$(in_own_folder)"; then fail "$own_folder"; fi
 
   local weights="$DEST/engine/ACE-Step-1.5/checkpoints/acestep-v15-turbo/model.safetensors"
   local need_gb=25
   if [[ -f "$weights" ]]; then
     need_gb=5
   fi
+  if [[ "$demo" -eq 1 ]]; then need_gb=3; fi
   local free_kb
   free_kb="$(df -Pk "$DEST" | free_kb_from_df)"
   if [[ ! "$free_kb" =~ ^[0-9]+$ ]]; then
@@ -195,7 +545,7 @@ main() {
   local need_kb=$((need_gb * 1024 * 1024))
   if [[ "$free_kb" -lt "$need_kb" ]]; then
     local free_gb=$((free_kb / 1024 / 1024))
-    fail "This Mac has about ${free_gb} GB free in ${DEST}. Wavesmith needs about ${need_gb} GB. Free some space, then run the installer again."
+    fail "${computer} has about ${free_gb} GB free in ${DEST}. Wavesmith needs about ${need_gb} GB. Free some space, then run the installer again."
   fi
   note "About $((free_kb / 1024 / 1024)) GB free"
 
@@ -215,7 +565,16 @@ main() {
   # shellcheck disable=SC2016
   local snippet='export PATH="$HOME/.local/bin:$PATH"'
   local profile
-  for profile in "${HOME}/.zprofile" "${HOME}/.bash_profile"; do
+  local profiles=("${HOME}/.zprofile" "${HOME}/.bash_profile")
+  if [[ "$os" == "Linux" ]]; then
+    # Bash reads ~/.profile only while there is no ~/.bash_profile, so none is created here.
+    profiles=("${HOME}/.profile" "${HOME}/.bashrc")
+    if [[ -f "${HOME}/.bash_profile" ]]; then profiles+=("${HOME}/.bash_profile"); fi
+    if [[ -f "${HOME}/.bash_login" ]]; then profiles+=("${HOME}/.bash_login"); fi
+    if [[ -f "${HOME}/.zshrc" || "${SHELL:-}" == */zsh ]]; then profiles+=("${HOME}/.zshrc"); fi
+    if [[ "${SHELL:-}" == */fish ]]; then note "For the fish shell, type once: fish_add_path ~/.local/bin"; fi
+  fi
+  for profile in "${profiles[@]}"; do
     if [[ -f "$profile" ]] && grep -q "$marker" "$profile"; then
       note "PATH already mentions Wavesmith in ${profile}"
     else
@@ -225,9 +584,12 @@ main() {
   done
   export PATH="${HOME}/.local/bin:${PATH}"
 
-  local state="${HOME}/Library/Application Support/Wavesmith"
-  mkdir -p "$state"
-  printf '%s\n' "$DEST" >"$state/root"
+  # The menu bar app reads this file.
+  if [[ "$os" == "Darwin" ]]; then
+    local state="${HOME}/Library/Application Support/Wavesmith"
+    mkdir -p "$state"
+    printf '%s\n' "$DEST" >"$state/root"
+  fi
 
   step "Installing the app dependencies"
   if [[ ! -f "$DEST/.env" ]]; then
@@ -236,67 +598,115 @@ main() {
   else
     note ".env is already there and was left unchanged"
   fi
-  (cd "$DEST" && pnpm install)
-
-  step "Opening the setup screen"
-  local port="${PORT:-3000}"
-  mkdir -p "$DEST/data"
-  progress="$DEST/data/setup-progress.json"
-  node -e '
-const fs = require("node:fs");
-const body = {
-  running: true,
-  phase: "setup",
-  percent: null,
-  etaSeconds: null,
-  message: "Installing the music engine. The first download is about 10 GB.",
-  updatedAt: new Date().toISOString(),
-};
-fs.writeFileSync(process.argv[1], JSON.stringify(body));
-' "$progress"
-
-  if "$DEST/scripts/setup-ui.sh" start; then
-    local ready=0
-    local _
-    for _ in $(seq 1 90); do
-      if curl -fsS "http://127.0.0.1:${port}/api/health" >/dev/null 2>&1; then
-        ready=1
-        break
-      fi
-      sleep 1
-    done
-    if [[ "$ready" -eq 1 ]]; then
-      note "Progress is on screen at http://127.0.0.1:${port}"
-      open "http://127.0.0.1:${port}" || true
-    else
-      note "The page is not up yet. This terminal still shows each step."
-    fi
+  if [[ "$demo" -eq 1 ]] && ! keeps_demo "$DEST/.env"; then
+    set_demo "$DEST/.env"
+    note "Demo mode is on (MOCK_ENGINE=1 in .env)"
+  fi
+  if [[ "$os" == "Darwin" ]]; then
+    (cd "$DEST" && pnpm install)
   else
-    note "The setup screen did not start. Setup will continue in this terminal."
+    (cd "$DEST" && pnpm install --config.confirm-modules-purge=false --config.update-notifier=false </dev/null) ||
+      fail "The app's packages could not be installed. The lines above say why. Run the installer again when that is solved."
+  fi
+  # The song library's program is built for one Node version, and this run may have found another.
+  local library_test='new (require("better-sqlite3"))(":memory:")'
+  if ! (cd "$DEST" && node -e "$library_test" >/dev/null 2>&1); then
+    if ! (cd "$DEST" && pnpm rebuild better-sqlite3 </dev/null && node -e "$library_test"); then
+      if [[ -n "$previous_node" ]]; then link_node "$previous_node" || true; fi
+      fail "The program that keeps the song library does not work with Node $(node --version)."
+    fi
+  fi
+  if [[ "$os" == "Linux" ]]; then
+    local old_node
+    linked="$(readlink "$tools/bin/node" || true)"
+    for old_node in "$tools/node" "$tools"/node-v*; do
+      if [[ -d "$old_node" && "$linked" != "$old_node/bin/node" ]]; then rm -rf "$old_node"; fi
+    done
   fi
 
-  step "Downloading models and finishing setup (safe to re-run)"
-  "$DEST/scripts/setup.sh"
-
-  step "Closing the setup screen"
-  "$DEST/scripts/setup-ui.sh" stop || true
-
-  step "Building the menu bar app"
-  if "$DEST/scripts/build-mac-app.sh"; then
-    note "Wavesmith.app is in ~/Applications"
+  if [[ "$demo" -eq 1 ]]; then
+    step "Preparing the library"
+    "$DEST/scripts/setup.sh" --no-engine
   else
-    note "The menu bar app was not built. The wavesmith command still works."
+    step "Opening the setup screen"
+    local port="${PORT:-3000}"
+    mkdir -p "$DEST/data"
+    progress="$DEST/data/setup-progress.json"
+    node -e '
+  const fs = require("node:fs");
+  const body = {
+    running: true,
+    phase: "setup",
+    percent: null,
+    etaSeconds: null,
+    message: "Installing the music engine. The first download is about 10 GB.",
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(process.argv[1], JSON.stringify(body));
+  ' "$progress"
+
+    if "$DEST/scripts/setup-ui.sh" start; then
+      local ready=0
+      local _
+      for _ in $(seq 1 90); do
+        if curl -fsS "http://127.0.0.1:${port}/api/health" >/dev/null 2>&1; then
+          ready=1
+          break
+        fi
+        sleep 1
+      done
+      if [[ "$ready" -eq 1 ]]; then
+        note "Progress is on screen at http://127.0.0.1:${port}"
+        if [[ "$os" == "Darwin" ]]; then
+          open "http://127.0.0.1:${port}" || true
+        elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
+          (xdg-open "http://127.0.0.1:${port}" >/dev/null 2>&1 &)
+        fi
+      else
+        note "The page is not up yet. This terminal still shows each step."
+      fi
+    else
+      note "The setup screen did not start. Setup will continue in this terminal."
+    fi
+
+    step "Downloading models and finishing setup (safe to re-run)"
+    "$DEST/scripts/setup.sh"
+
+    step "Closing the setup screen"
+    "$DEST/scripts/setup-ui.sh" stop || true
+  fi
+
+  if [[ "$os" == "Darwin" ]]; then
+    step "Building the menu bar app"
+    if "$DEST/scripts/build-mac-app.sh"; then
+      note "Wavesmith.app is in ~/Applications"
+    else
+      note "The menu bar app was not built. The wavesmith command still works."
+    fi
+  else
+    step "Skipping the menu bar app and Launch at Login"
+    note "Both are only for a Mac. The wavesmith command does the same work here."
   fi
 
   step "Building the production app"
   (cd "$DEST" && pnpm build)
+
+  # Said only when the command really runs, with what a later shell has.
+  local command_problem
+  command_problem="$(PATH="$person_path" "$DEST/scripts/wavesmith" help 2>&1 >/dev/null)" ||
+    fail "The app is built, but the wavesmith command does not run: ${command_problem}"
 
   printf '\nWavesmith is installed.\n'
   printf 'Start it with:\n\n'
   printf '  wavesmith start\n\n'
   printf 'That opens http://127.0.0.1:3000 when the app is ready.\n'
   printf 'Open a new Terminal window if the wavesmith command is not found yet.\n'
-  printf 'The menu bar app is unsigned. The first time, right-click Wavesmith in Applications, choose Open, then Open.\n'
+  if [[ "$demo" -eq 1 ]]; then
+    printf 'This is demo mode: every song is the same short sample. The Guide says how to leave it.\n'
+  fi
+  if [[ "$os" == "Darwin" ]]; then
+    printf 'The menu bar app is unsigned. The first time, right-click Wavesmith in Applications, choose Open, then Open.\n'
+  fi
 }
 
 main "$@"

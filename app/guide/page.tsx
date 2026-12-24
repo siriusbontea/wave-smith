@@ -21,14 +21,16 @@ export const metadata: Metadata = { title: "Guide · Wavesmith" };
 interface Lines {
   folder: string | null;
   installer: string;
-  settingsFile: string;
+  /** The computer Wavesmith runs on, not the one that shows the page. */
+  mac: boolean;
 }
 
 async function linesFor(): Promise<Lines> {
+  const mac = process.platform === "darwin";
   const request = new Request("http://guide.invalid", { headers: await headers() });
   // Worked out on each visit, so it names the folder the app runs in, not the one it was built in.
   const [folder, installer] = setupCommand().split(" && ") as [string, string];
-  return { folder: classifyRequest(request) === "mac" ? folder : null, installer, settingsFile: "open -e .env" };
+  return { folder: classifyRequest(request) === "mac" ? folder : null, installer, mac };
 }
 
 function Line({ lines, run, testId }: { lines: Lines; run: string; testId?: string }) {
@@ -65,7 +67,7 @@ function Points({ children }: { children: ReactNode }) {
   return <ul className="flex list-disc flex-col gap-2 pl-6">{children}</ul>;
 }
 
-const COMMANDS: [string, string][] = [
+const commands = (mac: boolean): [string, string][] => [
   ["wavesmith start", "Starts the music engine and the page, then opens the page."],
   ["wavesmith stop", "Stops both."],
   ["wavesmith status", "Says whether they are running."],
@@ -73,7 +75,7 @@ const COMMANDS: [string, string][] = [
   ["wavesmith update", "Gets the newest version. Your songs stay."],
   ["wavesmith doctor", "Checks this computer and prints a fix for each problem."],
   ["wavesmith logs", "Shows the recent log, the app's own notes on what it did."],
-  ["wavesmith uninstall", "Removes the menu bar app, the login item and this command. It asks before it deletes songs or models. The Wavesmith folder stays, with the settings file .env in it."],
+  ["wavesmith uninstall", `Removes ${mac ? "the menu bar app, the login item and this command" : "this command, its log and the tools the installer downloaded for it"}. It asks before it deletes songs or models. The Wavesmith folder stays, with the settings file .env in it.`],
 ];
 
 const sections = (lines: Lines): Section[] => [
@@ -594,6 +596,8 @@ const sections = (lines: Lines): Section[] => [
     title: "Start and stop Wavesmith",
     body: (
       <>
+        {lines.mac ? (
+          <>
         <p>
           <B>From the menu bar.</B> The installer puts Wavesmith in the Applications folder inside your home folder. Open it,
           and a music note appears at the top of the screen, with <B>Start</B>, <B>Stop</B>, <B>Open Wavesmith</B>,{" "}
@@ -607,8 +611,12 @@ const sections = (lines: Lines): Section[] => [
           <B>From Terminal,</B> the Mac app where you type commands. To open it, press Command and the space bar, type{" "}
           <code>Terminal</code>, and press Return. Type one of these and press Return:
         </p>
+          </>
+        ) : (
+          <p>Open a terminal window, type one of these and press Return:</p>
+        )}
         <dl className="flex flex-col gap-3 rounded-lg border bg-card p-4 text-sm">
-          {COMMANDS.map(([command, meaning]) => (
+          {commands(lines.mac).map(([command, meaning]) => (
             <div key={command} className="grid gap-1 sm:grid-cols-[12rem_1fr]">
               <dt>
                 <code>{command}</code>
@@ -675,7 +683,13 @@ const sections = (lines: Lines): Section[] => [
         </p>
         <Steps>
           <li>
-            Open Terminal: press Command and the space bar, type <code>Terminal</code>, and press Return.
+            {lines.mac ? (
+              <>
+                Open Terminal: press Command and the space bar, type <code>Terminal</code>, and press Return.
+              </>
+            ) : (
+              "Open a terminal window."
+            )}
           </li>
           <li>
             Type <code>wavesmith stop</code> and press Return. If it says that Wavesmith is not running, or that the command was
@@ -692,14 +706,13 @@ const sections = (lines: Lines): Section[] => [
         </p>
         <p>
           It is safe to run again, and it does not delete songs or models. It installs the tools and downloads the models that are
-          missing, and builds the menu bar app and the page again. It also updates Wavesmith to the newest version, unless files in
-          its folder were changed. If an earlier try failed, its setup page may still be open and keep Wavesmith from starting.
-          The installer closes that page when it finishes.
+          missing, and builds {lines.mac ? "the menu bar app and the page" : "the page"} again. It also updates Wavesmith to the newest version, unless files in
+          its folder were changed or it was downloaded as a ZIP file. If an earlier try failed, its setup page may still be open and keep Wavesmith from starting.
+          Both wavesmith stop and the installer close that page.
         </p>
         <p>
           Run it also when Make it longer, Time the lyrics, Split into parts or Make a notes file does not work because a tool or a
-          model is missing. The message then says that setup is not finished or that an extra download is needed. The song’s page may
-          name a shorter command. The line above includes it.
+          model is missing. The message then says that setup is not finished or that an extra download is needed.
         </p>
 
         <h3 id="demo-mode" className="mt-2 scroll-mt-20 font-semibold">
@@ -716,15 +729,18 @@ const sections = (lines: Lines): Section[] => [
         <Steps>
           <li className="min-w-0">
             {lines.folder
-              ? "Paste this line in Terminal and press Return. It opens the file."
-              : "In Terminal, in Wavesmith’s folder, type this line and press Return. It opens the file."}
+              ? "Paste this line in Terminal and press Return. "
+              : "In Terminal, in Wavesmith’s folder, type this line and press Return. "}
+            {lines.mac ? "It opens the file." : "It deletes that line from the file."}
             <div className="mt-2">
-              <Line lines={lines} run={lines.settingsFile} />
+              <Line lines={lines} run={lines.mac ? "open -e .env" : "sed -i '/^MOCK_ENGINE=1$/d' .env"} testId="guide-leave-demo" />
             </div>
           </li>
-          <li>
-            Delete the line <code>MOCK_ENGINE=1</code>, and save.
-          </li>
+          {lines.mac ? (
+            <li>
+              Delete the line <code>MOCK_ENGINE=1</code>, and save.
+            </li>
+          ) : null}
           <li>
             Type <code>wavesmith stop</code>, then <code>wavesmith start</code>.
           </li>

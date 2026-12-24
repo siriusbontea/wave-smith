@@ -2,15 +2,19 @@
  * GET /api/jobs — recent jobs for the queue strip and completion toasts.
  * Returns the newest 50 with live stage text merged from the queue's
  * in-memory map (stage is ephemeral; progress is persistent).
+ * A paired phone gets the error messages without the folders of this computer.
  */
 import { NextResponse } from "next/server";
 import { desc } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
+import { classifyRequest } from "@/lib/phone/access";
+import { hideFolders } from "@/lib/phone/hide-folders";
 import { getQueue, hostedEngineOfJob } from "@/lib/queue";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req?: Request) {
+  const elsewhere = req !== undefined && classifyRequest(req) !== "mac";
   const queue = getQueue(); // also triggers boot recovery on first hit
   const rows = db
     .select()
@@ -55,7 +59,7 @@ export async function GET() {
       status: row.status,
       progress: row.progress,
       stage: queue.stages.get(row.id) ?? null,
-      error: row.error,
+      error: row.error && elsewhere ? hideFolders(row.error) : row.error,
       canStop: (row.status === "queued" || row.status === "running") && hostedEngineOfJob(row) !== null,
       songId: row.songId,
       midiSource,

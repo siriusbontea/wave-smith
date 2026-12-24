@@ -72,6 +72,8 @@ export interface HealthView {
     ready: boolean;
     hint: string;
   };
+  /** The line that runs the installer again. Null on a paired phone. */
+  setupCommand?: string | null;
   phone?: { enabled: boolean; listening?: boolean };
 }
 

@@ -3,18 +3,18 @@
  * One command, then flags. Unknown words are a usage error, not a guess.
  */
 
-export const USAGE = `Wavesmith runs on this Mac. The app stays on http://127.0.0.1:3000.
+export const USAGE = `Wavesmith runs on this computer. The app stays on http://127.0.0.1:3000.
 
   wavesmith start                 Start the app and the music engine, then open the browser
   wavesmith stop                  Stop Wavesmith
   wavesmith status                Say whether it is running
   wavesmith open                  Open http://127.0.0.1:3000
   wavesmith update                Download updates and keep your songs and settings
-  wavesmith doctor                Check this Mac and print a fix for each problem
+  wavesmith doctor                Check this computer and print a fix for each problem
   wavesmith doctor --deep         Also ask Grok Build if it is signed in (uses a little of the pool and counts in Settings)
   wavesmith logs                  Show the recent log (-f follows it)
   wavesmith uninstall             Remove the app. Asks before deleting songs or models
-  wavesmith login on              Start now, and again each time you log in
+  wavesmith login on              Start now, and again each time you log in (Mac only)
   wavesmith login off             Leave launch at login off
   wavesmith login status          Print on or off
 

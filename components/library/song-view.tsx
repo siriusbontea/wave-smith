@@ -32,7 +32,7 @@ import {
   type MidiView,
   type SongView,
 } from "@/lib/client/api";
-import { NOTES_SETUP, PARTS_SETUP } from "@/lib/setup-hints";
+import { setupHint } from "@/lib/setup-hints";
 import { usePlayer } from "@/lib/audio/store";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
@@ -431,7 +431,7 @@ export function SongView({ id }: { id: string }) {
         <details className="mt-1 text-sm text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">A tool on this computer splits the song. It can take a few minutes.</p>
-          <p className="mt-1">Setup command: {PARTS_SETUP}</p>
+          <p className="mt-1 break-words">If the tool is missing: {setupHint(health?.setupCommand)}</p>
         </details>
         {stemsJob ? <JobProgress job={stemsJob} label="stems" /> : null}
         {stemsReady ? (
@@ -476,7 +476,7 @@ export function SongView({ id }: { id: string }) {
         <details className="mt-1 text-sm text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">A tool on this computer guesses the notes. The file is saved with the song.</p>
-          <p className="mt-1">Setup command: {NOTES_SETUP}</p>
+          <p className="mt-1 break-words">If the tool is missing: {setupHint(health?.setupCommand)}</p>
         </details>
         {midiJob ? (
           <JobProgress

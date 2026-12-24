@@ -10,10 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
 import type { MIDI_SOURCES } from "@/db/schema";
-import { NOTES_SETUP } from "@/lib/setup-hints";
 import { startProgram } from "@/cli/start-program";
 
-export { NOTES_SETUP };
 export type MidiSource = (typeof MIDI_SOURCES)[number];
 
 const INSTALL_HINT =
