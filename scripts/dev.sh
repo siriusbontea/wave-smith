@@ -2,37 +2,17 @@
 # scripts/dev.sh — start the engine + Next.js dev server concurrently with
 # prefixed logs. Ctrl-C (or SIGTERM from a supervisor) stops both, including
 # grandchildren. Both servers bind 127.0.0.1 ONLY — Wavesmith is local-first
-# and must never listen on LAN interfaces (also a prerequisite for the Tauri
-# wrap, spec §14).
+# and must never listen on LAN interfaces.
 #
-# The engine is launched directly via `uv run acestep-api` — NOT via the
-# upstream start_api_server_macos.sh, which adds an interactive update-check
-# prompt and a pip self-repair step (wrong for unattended use; M0 decision).
+# Shared setup (PATH, .env, platform, engine launch) lives in scripts/env.sh.
 set -uo pipefail
 set -m # job control: each background job gets its own process group (cleanup relies on this)
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-# uv-installed CLIs (demucs) live here; GUI-launched shells often omit it.
-export PATH="${HOME}/.local/bin:${PATH}"
-
-# .env is the single config surface (.env.example documents it). Sourcing with
-# set -a exports everything — ACESTEP_* passthroughs reach the engine launch.
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$ROOT/.env"
-  set +a
-fi
-
-ENGINE_DIR="${ENGINE_DIR:-$ROOT/engine/ACE-Step-1.5}"
-APP_PORT="${PORT:-3000}"
-# Pin the LM the engine loads — without this, an un-pre-warmed lazy init would
-# silently pick the 0.6B model (ENGINE_NOTES §2/§8).
-ENGINE_INIT_LM_MODEL="${ENGINE_INIT_LM_MODEL:-acestep-5Hz-lm-1.7B}"
-
-if [[ ! -d "$ENGINE_DIR/.venv" ]]; then
-  echo "Engine not set up — run scripts/setup.sh first." >&2
+if ! engine_installed && [[ "${MOCK_ENGINE:-0}" != "1" ]]; then
+  echo "Engine not set up — run scripts/setup.sh first (or set MOCK_ENGINE=1 in .env for demo mode)." >&2
   exit 1
 fi
 
@@ -48,18 +28,11 @@ cleanup() {
 }
 trap cleanup INT TERM
 
-# ── Engine (MLX backend, localhost only) ─────────────────────────────────────
-(
-  cd "$ENGINE_DIR"
-  unset VIRTUAL_ENV
-  ACESTEP_LM_BACKEND=mlx \
-    ACESTEP_LM_MODEL_PATH="$ENGINE_INIT_LM_MODEL" \
-    TOKENIZERS_PARALLELISM=false \
-    uv run acestep-api --host 127.0.0.1 --port 8001 2>&1 | sed 's/^/[engine] /'
-) &
-ENGINE_PID=$!
+if engine_installed && [[ "${MOCK_ENGINE:-0}" != "1" ]]; then
+  (run_engine 2>&1 | sed 's/^/[engine] /') &
+  ENGINE_PID=$!
+fi
 
-# ── App ──────────────────────────────────────────────────────────────────────
 (
   cd "$ROOT"
   pnpm dev --hostname 127.0.0.1 --port "$APP_PORT" 2>&1 | sed 's/^/[app]    /'

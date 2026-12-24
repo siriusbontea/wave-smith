@@ -29,3 +29,9 @@ next-env.d.ts
 /test-results/
 /playwright-report/
 /blob-report/
+
+# Mac app build output
+/build/
+
+# Private Node/pnpm fetched by install.sh
+/.runtime/

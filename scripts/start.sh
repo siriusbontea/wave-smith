@@ -1,50 +1,47 @@
 #!/usr/bin/env bash
-# scripts/start.sh — production build + start (engine + app), localhost only.
-# Same process supervision as dev.sh but with `next build && next start`.
+# scripts/start.sh — run Wavesmith: the music engine and the app, on this
+# computer only, then open it in the browser. Ctrl-C stops both.
+#
+# The app is built on first start and again only when the code has changed
+# (WAVESMITH_REBUILD=1 forces it). Without an installed engine the app still
+# starts — useful for demo mode or a hosted music service — and says so.
+#
+# Shared setup (PATH, .env, platform, engine launch) lives in scripts/env.sh.
 set -uo pipefail
 set -m # job control: each background job gets its own process group (cleanup relies on this)
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$ROOT/.env"
-  set +a
+# ── Build when needed ────────────────────────────────────────────────────────
+if [[ "${WAVESMITH_REBUILD:-0}" == "1" ]] || ! build_is_current; then
+  echo "[start] preparing the app (about a minute, only after an install or update)..."
+  (cd "$ROOT" && pnpm build) || { echo "[start] the app could not be prepared — see the messages above." >&2; exit 1; }
+  stamp_build
 fi
-
-ENGINE_DIR="${ENGINE_DIR:-$ROOT/engine/ACE-Step-1.5}"
-APP_PORT="${PORT:-3000}"
-ENGINE_INIT_LM_MODEL="${ENGINE_INIT_LM_MODEL:-acestep-5Hz-lm-1.7B}"
-
-if [[ ! -d "$ENGINE_DIR/.venv" ]]; then
-  echo "Engine not set up — run scripts/setup.sh first." >&2
-  exit 1
-fi
-
-echo "[start] building app..."
-(cd "$ROOT" && pnpm build) || exit 1
 
 cleanup() {
-  trap '' INT TERM
-  echo
-  echo "[start] shutting down..."
-  [[ -n "${ENGINE_PID:-}" ]] && kill -TERM -- -"$ENGINE_PID" 2>/dev/null
-  [[ -n "${APP_PID:-}" ]] && kill -TERM -- -"$APP_PID" 2>/dev/null
+  # PIPE too: when whatever was reading our output has gone (a closed terminal,
+  # the Mac app), a plain echo here would end this script before it stopped
+  # anything.
+  trap '' INT TERM HUP PIPE
+  [[ -n "${ENGINE_PID:-}" ]] && kill_tree "$ENGINE_PID"
+  [[ -n "${APP_PID:-}" ]] && kill_tree "$APP_PID"
+  echo "[start] stopped." 2>/dev/null || true
   wait 2>/dev/null
   exit 0
 }
-trap cleanup INT TERM
+trap cleanup INT TERM HUP
 
-(
-  cd "$ENGINE_DIR"
-  unset VIRTUAL_ENV
-  ACESTEP_LM_BACKEND=mlx \
-    ACESTEP_LM_MODEL_PATH="$ENGINE_INIT_LM_MODEL" \
-    TOKENIZERS_PARALLELISM=false \
-    uv run acestep-api --host 127.0.0.1 --port 8001 2>&1 | sed 's/^/[engine] /'
-) &
-ENGINE_PID=$!
+if [[ "${MOCK_ENGINE:-0}" == "1" ]]; then
+  echo "[start] demo mode (MOCK_ENGINE=1): a built-in sample plays instead of new music."
+elif engine_installed; then
+  (run_engine 2>&1 | sed 's/^/[engine] /') &
+  ENGINE_PID=$!
+else
+  echo "[start] the music engine is not installed — starting the app without it."
+  echo "[start] run scripts/setup.sh to install it."
+fi
 
 (
   cd "$ROOT"
@@ -52,5 +49,6 @@ ENGINE_PID=$!
 ) &
 APP_PID=$!
 
-echo "[start] engine → http://127.0.0.1:8001  |  app → http://127.0.0.1:$APP_PORT"
+echo "[start] Wavesmith → http://127.0.0.1:$APP_PORT   (Ctrl-C to stop)"
+open_when_ready &
 wait

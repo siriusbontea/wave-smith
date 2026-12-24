@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# bin/wavesmith — the one command for running Wavesmith.
+#
+#   wavesmith            start the engine and the app, open it in the browser
+#   wavesmith update     get the latest version, then refresh everything
+#   wavesmith setup      re-run setup (adds anything missing; safe to repeat)
+#   wavesmith where      print where Wavesmith and your songs are
+#   wavesmith help
+#
+# The installer links this file into ~/.local/bin. It finds the Wavesmith
+# folder from its own location, following that link.
+set -uo pipefail
+
+SELF="${BASH_SOURCE[0]}"
+while [[ -L "$SELF" ]]; do
+  TARGET="$(readlink "$SELF")"
+  [[ "$TARGET" = /* ]] && SELF="$TARGET" || SELF="$(dirname "$SELF")/$TARGET"
+done
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+
+case "${1:-start}" in
+  start)
+    exec "$ROOT/scripts/start.sh"
+    ;;
+  update)
+    if [[ ! -d "$ROOT/.git" ]]; then
+      echo "This copy was installed from a local folder, so it cannot fetch updates itself." >&2
+      echo "Run the installer again to update it." >&2
+      exit 1
+    fi
+    echo "Getting the latest Wavesmith..."
+    git -C "$ROOT" pull --ff-only || {
+      echo "Could not update automatically (local changes, or no connection)." >&2
+      exit 1
+    }
+    # Keep the shape of this install: an update never adds the 10 GB engine or
+    # the audio tools to a copy that was installed without them.
+    # shellcheck source=scripts/env.sh
+    source "$ROOT/scripts/env.sh"
+    ARGS=()
+    if [[ ! -d "$ENGINE_DIR/.git" ]]; then
+      ARGS+=("--no-engine")
+      echo "(The music engine is not installed here — add it with: wavesmith setup)"
+    fi
+    command -v demucs >/dev/null 2>&1 || ARGS+=("--no-audio-tools")
+    "$ROOT/scripts/setup.sh" ${ARGS[@]+"${ARGS[@]}"} || exit 1
+    echo "Updated. Run: wavesmith"
+    ;;
+  setup)
+    shift
+    exec "$ROOT/scripts/setup.sh" "$@"
+    ;;
+  where)
+    # shellcheck source=scripts/env.sh
+    source "$ROOT/scripts/env.sh"
+    DATA="${DATA_DIR:-./data}"
+    [[ "$DATA" = /* ]] || DATA="$ROOT/${DATA#./}"
+    echo "Wavesmith:  $ROOT"
+    echo "Your songs: $DATA/audio"
+    echo "Engine:     $ENGINE_DIR"
+    ;;
+  help | -h | --help)
+    sed -n '2,9p' "$SELF" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    echo "Unknown command: $1 (try: wavesmith help)" >&2
+    exit 2
+    ;;
+esac
