@@ -22,7 +22,7 @@ export function MiniPlayer() {
   return (
     <div
       data-testid="mini-player"
-      className="sticky bottom-0 z-20 flex items-center gap-4 border-t bg-card/95 px-4 py-2 backdrop-blur"
+      className="ws-player sticky bottom-0 z-20 flex items-center gap-4 border-t bg-card/95 px-4 py-2 backdrop-blur"
     >
       <Link href={`/library/${current.id}`} className="flex min-w-0 items-center gap-3">
         <CoverArt seed={current.artSeed} className="size-11 shrink-0 rounded" />
@@ -41,7 +41,7 @@ export function MiniPlayer() {
       <div className="flex flex-1 items-center gap-2 text-xs tabular-nums text-muted-foreground">
         <span>{formatTime(currentTime)}</span>
         <Slider
-          aria-label="Seek"
+          aria-label="Position in the song"
           value={[total ? (currentTime / total) * 100 : 0]}
           max={100}
           step={0.1}

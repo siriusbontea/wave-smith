@@ -1,0 +1,929 @@
+/*
+ * app/look.css — structural half of the look system.
+ *
+ * lib/theme/css.ts generates the TOKENS (colours, radius, spacing, fonts) as
+ * CSS variables. This file is what consumes them and what implements the
+ * non-token variants, keyed off data-ws-* attributes on <html>:
+ *   data-ws-surface  bordered | flat | raised | glass
+ *   data-ws-cta      solid | gradient | glow | outline
+ *   data-ws-buttons  match | pill
+ *   data-ws-backdrop none | glow | aurora | grid | dots | scanlines
+ *   data-ws-motion   off | subtle | lively
+ *   data-ws-nav      top | side
+ *   data-ws-width    cozy | wide
+ *   data-ws-player   bar | floating
+ *
+ * Everything here is deliberately UNLAYERED: Tailwind puts its utilities in
+ * @layer, and unlayered rules win over layered ones, so a look can restyle a
+ * component without touching its class list. Variants are pure CSS so the
+ * server-rendered HTML is identical for every look (no hydration mismatch).
+ *
+ * The Look & Feel lab itself is styled at the bottom, in px with its own
+ * fixed palette, so it stays usable no matter what the sliders do to the app.
+ */
+
+/* ── Type ─────────────────────────────────────────────────────────────────── */
+
+html:root {
+  /* Scales every rem in the interface. */
+  font-size: calc(100% * var(--ws-scale, 1));
+  font-family: var(--ws-font-body);
+}
+
+body {
+  line-height: var(--ws-leading, 1.5);
+}
+
+h1,
+h2,
+h3,
+.ws-display {
+  font-family: var(--ws-font-display);
+}
+
+/* Page titles carry the look's full heading treatment; section headings
+   (h2/h3) only borrow the typeface so dense panels stay calm. */
+h1,
+.ws-display {
+  font-weight: var(--ws-heading-weight, 600);
+  letter-spacing: var(--ws-heading-tracking, -0.025em);
+  text-transform: var(--ws-heading-case, none);
+}
+
+.font-mono,
+code,
+kbd,
+pre {
+  font-family: var(--ws-font-mono);
+}
+
+/* ── App shell ────────────────────────────────────────────────────────────── */
+
+.ws-app {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+}
+
+.ws-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.ws-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-family: var(--ws-font-display);
+  font-size: 1.125rem;
+  font-weight: var(--ws-heading-weight, 600);
+  letter-spacing: var(--ws-heading-tracking, -0.025em);
+  text-transform: var(--ws-heading-case, none);
+}
+
+.ws-brand-mark {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+}
+
+.ws-nav-links {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.ws-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: calc(var(--radius) * 0.8);
+  font-size: 0.875rem;
+  color: var(--muted-foreground);
+  transition:
+    color 0.15s ease-out,
+    background-color 0.15s ease-out;
+}
+
+.ws-nav-link svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
+.ws-nav-link:hover {
+  color: var(--foreground);
+  background-color: color-mix(in oklch, var(--foreground) 6%, transparent);
+}
+
+.ws-nav-link[aria-current="page"] {
+  color: var(--foreground);
+  background-color: color-mix(in oklch, var(--primary) 14%, transparent);
+}
+
+.ws-nav-link[aria-current="page"] svg {
+  color: var(--primary);
+}
+
+/* Phone widths: the mark alone stands in for the wordmark so all three
+   destinations keep their icon AND label without scrolling sideways. */
+@media (max-width: 520px) {
+  .ws-brand-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .ws-nav {
+    padding-inline: 0.75rem;
+  }
+
+  .ws-nav-link {
+    padding-inline: 0.6rem;
+  }
+}
+
+.ws-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+/* Side navigation: desktop widths only — small screens keep the top bar. */
+@media (min-width: 900px) {
+  html[data-ws-nav="side"] .ws-app {
+    display: grid;
+    grid-template-columns: 14.5rem minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas:
+      "banner banner"
+      "nav main"
+      "nav player";
+  }
+
+  html[data-ws-nav="side"] .ws-banner {
+    grid-area: banner;
+  }
+
+  html[data-ws-nav="side"] .ws-nav {
+    grid-area: nav;
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    flex-direction: column;
+    align-items: stretch;
+    align-self: start;
+    justify-content: flex-start;
+    gap: 1.75rem;
+    padding: 1.25rem 0.75rem;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+    background-color: color-mix(in oklch, var(--card) 55%, transparent);
+  }
+
+  html[data-ws-nav="side"] .ws-brand {
+    padding: 0 0.5rem;
+  }
+
+  html[data-ws-nav="side"] .ws-nav-links {
+    flex-direction: column;
+  }
+
+  html[data-ws-nav="side"] .ws-nav-link {
+    padding: 0.55rem 0.75rem;
+  }
+
+  html[data-ws-nav="side"] .ws-main {
+    grid-area: main;
+  }
+
+  html[data-ws-nav="side"] .ws-player {
+    grid-area: player;
+  }
+}
+
+/* Content width: Tailwind's max-w-* utilities read these variables. */
+html[data-ws-width="wide"] {
+  --container-2xl: 52rem;
+  --container-3xl: 60rem;
+  --container-6xl: 86rem;
+}
+
+/* ── Surfaces (cards, panels) ─────────────────────────────────────────────── */
+
+html {
+  --ws-shadow-k: 0.4;
+}
+
+html.dark {
+  --ws-shadow-k: 1;
+}
+
+.ws-surface {
+  border-width: var(--ws-border, 1px);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / calc(var(--ws-shadow, 0) * var(--ws-shadow-k) * 0.3)),
+    0 16px 40px -16px rgb(0 0 0 / calc(var(--ws-shadow, 0) * var(--ws-shadow-k) * 0.6));
+}
+
+html[data-ws-surface="flat"] .ws-surface {
+  border-color: transparent;
+  background-color: color-mix(in oklch, var(--foreground) 5%, var(--background));
+}
+
+html[data-ws-surface="raised"] .ws-surface {
+  border-color: color-mix(in oklch, var(--foreground) 6%, transparent);
+}
+
+html[data-ws-surface="glass"] .ws-surface {
+  border-color: color-mix(in oklch, var(--foreground) 14%, transparent);
+  background-color: color-mix(in oklch, var(--card) 55%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+}
+
+/* ── Buttons ──────────────────────────────────────────────────────────────── */
+
+html[data-ws-buttons="pill"] [data-slot="button"],
+html[data-ws-buttons="pill"] .ws-chip {
+  border-radius: 9999px;
+}
+
+/* The one primary action per screen (Forge). */
+.ws-cta {
+  transition:
+    transform 0.15s ease-out,
+    box-shadow 0.2s ease-out,
+    filter 0.2s ease-out;
+}
+
+.ws-cta:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+html[data-ws-cta="gradient"] .ws-cta {
+  border-color: transparent;
+  background-image: linear-gradient(120deg, var(--primary), var(--ws-accent-2));
+}
+
+html[data-ws-cta="glow"] .ws-cta {
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--primary) 60%, transparent),
+    0 10px 40px -8px var(--primary),
+    0 0 80px -20px var(--ws-accent-2);
+}
+
+html[data-ws-cta="outline"] .ws-cta {
+  border: 2px solid var(--primary);
+  background: transparent;
+  color: var(--primary);
+}
+
+/* ── Player bar ───────────────────────────────────────────────────────────── */
+
+html[data-ws-player="floating"] .ws-player {
+  bottom: 0.75rem;
+  width: min(58rem, calc(100% - 1.5rem));
+  margin: 0 auto 0.75rem;
+  border: var(--ws-border, 1px) solid var(--border);
+  border-radius: calc(var(--radius) * 1.6);
+  box-shadow: 0 18px 50px -18px rgb(0 0 0 / calc(var(--ws-shadow-k) * 0.7));
+}
+
+html[data-ws-player="floating"][data-ws-buttons="pill"] .ws-player {
+  border-radius: 9999px;
+  padding-inline: 1.25rem;
+}
+
+/* ── Backdrop ─────────────────────────────────────────────────────────────── */
+
+.ws-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  opacity: var(--ws-backdrop, 0);
+  pointer-events: none;
+}
+
+html[data-ws-backdrop="none"] .ws-backdrop {
+  display: none;
+}
+
+html[data-ws-backdrop="glow"] .ws-backdrop {
+  background:
+    radial-gradient(
+      60rem 30rem at 50% -8rem,
+      color-mix(in oklch, var(--primary) 34%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      42rem 28rem at 100% 100%,
+      color-mix(in oklch, var(--ws-accent-2) 24%, transparent),
+      transparent 70%
+    );
+}
+
+html[data-ws-backdrop="aurora"] .ws-backdrop::before,
+html[data-ws-backdrop="aurora"] .ws-backdrop::after {
+  content: "";
+  position: absolute;
+  width: 62vmax;
+  height: 62vmax;
+  border-radius: 50%;
+  filter: blur(90px);
+  opacity: 0.42;
+  animation: ws-drift 28s ease-in-out infinite alternate;
+}
+
+html[data-ws-backdrop="aurora"] .ws-backdrop::before {
+  top: -26vmax;
+  left: -12vmax;
+  background: var(--primary);
+}
+
+html[data-ws-backdrop="aurora"] .ws-backdrop::after {
+  right: -16vmax;
+  bottom: -30vmax;
+  background: var(--ws-accent-2);
+  animation-duration: 36s;
+  animation-direction: alternate-reverse;
+}
+
+@keyframes ws-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(9vmax, 6vmax, 0) scale(1.18);
+  }
+}
+
+/* Synthwave floor: a perspective grid under a glowing horizon. */
+html[data-ws-backdrop="grid"] .ws-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: auto -60% 0 -60%;
+  height: 58%;
+  background-image:
+    linear-gradient(color-mix(in oklch, var(--ws-accent-2) 55%, transparent) 1px, transparent 1px),
+    linear-gradient(
+      90deg,
+      color-mix(in oklch, var(--ws-accent-2) 55%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 3.25rem 3.25rem;
+  transform: perspective(34rem) rotateX(64deg);
+  transform-origin: bottom;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 55%);
+  mask-image: linear-gradient(to bottom, transparent, #000 55%);
+  opacity: 0.5;
+}
+
+html[data-ws-backdrop="grid"] .ws-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    70rem 20rem at 50% 46%,
+    color-mix(in oklch, var(--primary) 30%, transparent),
+    transparent 70%
+  );
+}
+
+html[data-ws-backdrop="dots"] .ws-backdrop {
+  background-image: radial-gradient(
+    color-mix(in oklch, var(--foreground) 26%, transparent) 1px,
+    transparent 1.5px
+  );
+  background-size: 1.25rem 1.25rem;
+}
+
+html[data-ws-backdrop="scanlines"] .ws-backdrop {
+  background-image: repeating-linear-gradient(
+    0deg,
+    color-mix(in oklch, var(--foreground) 9%, transparent) 0 1px,
+    transparent 1px 4px
+  );
+}
+
+/* Film grain: a tiny tiled noise texture blended over everything. */
+.ws-grain {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  opacity: calc(var(--ws-grain, 0) * 0.5);
+  mix-blend-mode: soft-light;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── Motion ───────────────────────────────────────────────────────────────── */
+
+html[data-ws-motion="off"] *,
+html[data-ws-motion="off"] *::before,
+html[data-ws-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+html[data-ws-motion="lively"] a.ws-surface {
+  transition:
+    transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.22s ease-out,
+    background-color 0.15s ease-out;
+}
+
+html[data-ws-motion="lively"] a.ws-surface:hover {
+  transform: translateY(-3px);
+}
+
+html[data-ws-motion="lively"] .ws-cta:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.01);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-backdrop::before,
+  .ws-backdrop::after {
+    animation: none !important;
+  }
+
+  a.ws-surface:hover,
+  .ws-cta:hover {
+    transform: none !important;
+  }
+}
+
+/* ── Look & Feel lab ──────────────────────────────────────────────────────── */
+
+/* While the lab is docked open on a wide screen, the app makes room for it. */
+@media (min-width: 1100px) {
+  html[data-ws-lab="open"] .ws-app {
+    margin-right: 348px;
+  }
+}
+
+.ws-lab-tab {
+  position: fixed;
+  top: 42%;
+  right: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px;
+  border: 1px solid #2e2e38;
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  background: #16161a;
+  color: #ececf1;
+  font: 600 11px/1 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  letter-spacing: 0.04em;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+  box-shadow: -4px 4px 18px rgb(0 0 0 / 0.35);
+}
+
+.ws-lab-tab:hover {
+  background: #22222a;
+}
+
+.ws-lab-tab svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-lab {
+  --lab-bg: #16161a;
+  --lab-raise: #1f1f26;
+  --lab-line: #2e2e38;
+  --lab-text: #ececf1;
+  --lab-dim: #9c9cab;
+  --lab-accent: #9d9bff;
+
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1000;
+  display: flex;
+  width: 348px;
+  max-width: 100vw;
+  flex-direction: column;
+  border-left: 1px solid var(--lab-line);
+  background: var(--lab-bg);
+  color: var(--lab-text);
+  font: 400 12px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  box-shadow: -12px 0 40px rgb(0 0 0 / 0.35);
+}
+
+.ws-lab *,
+.ws-lab *::before,
+.ws-lab *::after {
+  box-sizing: border-box;
+  transition: none !important;
+}
+
+.ws-lab h2,
+.ws-lab h3 {
+  margin: 0;
+  font: inherit;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.ws-lab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--lab-line);
+}
+
+.ws-lab-head h2 {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.ws-lab-head p {
+  margin: 2px 0 0;
+  color: var(--lab-dim);
+  font-size: 11px;
+}
+
+.ws-lab-body {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ws-lab details {
+  border-bottom: 1px solid var(--lab-line);
+}
+
+.ws-lab summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  color: var(--lab-text);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ws-lab summary::-webkit-details-marker {
+  display: none;
+}
+
+.ws-lab summary::after {
+  content: "+";
+  color: var(--lab-dim);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.ws-lab details[open] > summary::after {
+  content: "–";
+}
+
+.ws-lab summary:hover {
+  background: var(--lab-raise);
+}
+
+.ws-lab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 2px 12px 14px;
+}
+
+.ws-lab-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ws-lab-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--lab-text);
+  font-size: 12px;
+}
+
+.ws-lab-value {
+  color: var(--lab-dim);
+  font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-lab-hint {
+  color: var(--lab-dim);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ws-lab input[type="range"] {
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--lab-accent);
+  cursor: pointer;
+}
+
+.ws-lab-hue {
+  height: 6px;
+  margin-bottom: -11px;
+  border-radius: 3px;
+  background: linear-gradient(
+    90deg in oklch longer hue,
+    oklch(0.72 0.18 0),
+    oklch(0.72 0.18 360)
+  );
+}
+
+.ws-lab-hue + input[type="range"] {
+  position: relative;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ws-lab-hue + input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  background: transparent;
+}
+
+.ws-lab-hue + input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+
+.ws-lab-hue + input[type="range"]::-moz-range-track {
+  height: 6px;
+  background: transparent;
+}
+
+.ws-lab-hue + input[type="range"]::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+
+.ws-lab select,
+.ws-lab input[type="text"],
+.ws-lab textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--lab-line);
+  border-radius: 6px;
+  background: var(--lab-raise);
+  color: var(--lab-text);
+  font: inherit;
+}
+
+.ws-lab textarea {
+  min-height: 70px;
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+
+.ws-lab select:focus-visible,
+.ws-lab input:focus-visible,
+.ws-lab textarea:focus-visible,
+.ws-lab button:focus-visible,
+.ws-lab summary:focus-visible,
+.ws-lab-tab:focus-visible {
+  outline: 2px solid var(--lab-accent, #9d9bff);
+  outline-offset: 1px;
+}
+
+.ws-lab-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--lab-line);
+  border-radius: 7px;
+  background: var(--lab-raise);
+}
+
+.ws-lab-seg button {
+  flex: 1 1 auto;
+  min-width: 44px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lab-dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ws-lab-seg button:hover {
+  color: var(--lab-text);
+}
+
+.ws-lab-seg button[aria-pressed="true"] {
+  background: #34343f;
+  color: #fff;
+  font-weight: 600;
+}
+
+.ws-lab-btn {
+  padding: 6px 10px;
+  border: 1px solid var(--lab-line);
+  border-radius: 6px;
+  background: var(--lab-raise);
+  color: var(--lab-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ws-lab-btn:hover {
+  background: #2a2a33;
+}
+
+.ws-lab-btn[data-kind="primary"] {
+  border-color: transparent;
+  background: var(--lab-accent);
+  color: #111;
+  font-weight: 600;
+}
+
+.ws-lab-btn[data-kind="icon"] {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.ws-lab-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-lab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-lab-presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ws-lab-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--lab-line);
+  border-radius: 8px;
+  background: var(--lab-raise);
+  color: var(--lab-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-lab-preset:hover {
+  border-color: #4a4a59;
+}
+
+.ws-lab-preset[aria-pressed="true"] {
+  border-color: var(--lab-accent);
+  box-shadow: 0 0 0 1px var(--lab-accent);
+}
+
+.ws-lab-swatch {
+  position: relative;
+  display: flex;
+  height: 54px;
+  align-items: flex-end;
+  justify-content: space-between;
+  overflow: hidden;
+  padding: 6px 7px;
+  border-radius: 5px;
+}
+
+.ws-lab-swatch b {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.ws-lab-swatch i {
+  display: block;
+  width: 34px;
+  height: 12px;
+}
+
+.ws-lab-preset span {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ws-lab-preset small {
+  color: var(--lab-dim);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.ws-lab-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--lab-line);
+  border-radius: 7px;
+  background: var(--lab-raise);
+}
+
+.ws-lab-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.ws-lab-check em {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font: 600 10.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-style: normal;
+}
+
+.ws-lab-check em[data-ok="true"] {
+  background: #173a2a;
+  color: #7ee2a8;
+}
+
+.ws-lab-check em[data-ok="false"] {
+  background: #43201f;
+  color: #ff9d94;
+}
+
+.ws-lab-fontpreview {
+  overflow: hidden;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--lab-raise);
+  color: var(--lab-text);
+  font-size: 17px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-lab-saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--lab-line);
+  border-radius: 6px;
+}
+
+.ws-lab-note {
+  color: #7ee2a8;
+  font-size: 11px;
+}
+
+.ws-lab-note[data-error="true"] {
+  color: #ff9d94;
+}

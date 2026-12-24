@@ -54,7 +54,8 @@ export function SongCard({ song, view }: { song: SongView; view: "grid" | "list"
         e.preventDefault();
         favMutation.mutate();
       }}
-      aria-label={song.favorite ? "Remove favorite" : "Add favorite"}
+      aria-label={song.favorite ? `Remove ${song.title} from favourites` : `Add ${song.title} to favourites`}
+      title={song.favorite ? "Remove from favourites" : "Add to favourites"}
       aria-pressed={song.favorite}
       className="text-muted-foreground hover:text-foreground"
     >
@@ -67,7 +68,7 @@ export function SongCard({ song, view }: { song: SongView; view: "grid" | "list"
       <Link
         href={`/library/${song.id}`}
         data-testid="song-item"
-        className="flex items-center gap-3 rounded-lg border bg-card px-3 py-2 hover:bg-accent/40"
+        className="flex items-center gap-3 ws-surface rounded-lg border bg-card px-3 py-2 hover:bg-accent/40"
       >
         <div className="relative shrink-0">
           <CoverArt seed={song.artSeed} className="size-12 rounded" />
@@ -89,7 +90,7 @@ export function SongCard({ song, view }: { song: SongView; view: "grid" | "list"
     <Link
       href={`/library/${song.id}`}
       data-testid="song-item"
-      className="group flex flex-col gap-2 rounded-xl border bg-card p-3 hover:bg-accent/40"
+      className="group flex flex-col gap-2 ws-surface rounded-xl border bg-card p-3 hover:bg-accent/40"
     >
       <div className="relative aspect-square overflow-hidden rounded-lg">
         <CoverArt seed={song.artSeed} className="size-full" />

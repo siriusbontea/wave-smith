@@ -85,3 +85,97 @@ export function coverArt(seed: string): CoverArt {
 
   return { angle: Math.floor(rng() * 360), stops, shapes };
 }
+
+// ── Alternative cover styles (Look & Feel lab) ──────────────────────────────
+// Same contract as coverArt(): pure, seeded, no randomness at render time.
+// Each song keeps its own two hues in every style, so switching style changes
+// the drawing, not the song's identity.
+
+/** The two seeded hues a song's cover is built from (0–360). */
+export function coverHues(seed: string): { base: number; second: number } {
+  const rng = mulberry32(hashSeed(`${seed}:hues`));
+  const base = Math.floor(rng() * 360);
+  const spread = [40, 120, 180][Math.floor(rng() * 3)]!;
+  return { base, second: (base + spread) % 360 };
+}
+
+export interface CoverBlob {
+  x: number;
+  y: number;
+  r: number;
+  hue: number;
+  light: number;
+}
+
+/** "mesh": soft overlapping colour fields, like a blurred gradient mesh. */
+export function coverMesh(seed: string): { background: string; blobs: CoverBlob[] } {
+  const rng = mulberry32(hashSeed(`${seed}:mesh`));
+  const { base, second } = coverHues(seed);
+  const hues = [base, second, (base + second) / 2, (second + 60) % 360];
+  const blobs: CoverBlob[] = Array.from({ length: 5 }, (_, i) => ({
+    x: Math.floor(rng() * 100),
+    y: Math.floor(rng() * 100),
+    r: 45 + Math.floor(rng() * 40),
+    hue: hues[i % hues.length]!,
+    light: 45 + Math.floor(rng() * 25),
+  }));
+  return { background: `hsl(${base} 60% 14%)`, blobs };
+}
+
+export interface CoverRing {
+  r: number;
+  width: number;
+  opacity: number;
+  hue: number;
+}
+
+/** "rings": concentric grooves around an off-centre label, like a record. */
+export function coverRings(seed: string): {
+  background: [string, string];
+  cx: number;
+  cy: number;
+  label: string;
+  rings: CoverRing[];
+} {
+  const rng = mulberry32(hashSeed(`${seed}:rings`));
+  const { base, second } = coverHues(seed);
+  const cx = 30 + Math.floor(rng() * 40);
+  const cy = 30 + Math.floor(rng() * 40);
+  const count = 7 + Math.floor(rng() * 5); // 7–11
+  const rings: CoverRing[] = Array.from({ length: count }, (_, i) => ({
+    r: 12 + i * (6 + rng() * 3),
+    width: 0.6 + rng() * 2.4,
+    opacity: 0.25 + rng() * 0.5,
+    hue: i % 2 === 0 ? base : second,
+  }));
+  return {
+    background: [`hsl(${base} 45% 16%)`, `hsl(${second} 50% 8%)`],
+    cx,
+    cy,
+    label: `hsl(${second} 80% 62%)`,
+    rings,
+  };
+}
+
+/** "bars": a mirrored level meter — the song as a row of peaks. */
+export function coverBars(seed: string): {
+  background: [string, string];
+  colors: [string, string];
+  /** Bar heights as a fraction of the cover (0.1–0.9). */
+  heights: number[];
+} {
+  const rng = mulberry32(hashSeed(`${seed}:bars`));
+  const { base, second } = coverHues(seed);
+  const count = 13;
+  // A smooth-ish envelope reads as music; pure noise reads as static.
+  const phase = rng() * Math.PI * 2;
+  const heights = Array.from({ length: count }, (_, i) => {
+    const envelope = 0.5 + 0.35 * Math.sin(phase + (i / count) * Math.PI * (1.5 + rng()));
+    return Math.min(0.9, Math.max(0.1, envelope * (0.6 + rng() * 0.6)));
+  });
+  return {
+    background: [`hsl(${base} 55% 12%)`, `hsl(${second} 55% 7%)`],
+    colors: [`hsl(${base} 85% 64%)`, `hsl(${second} 85% 60%)`],
+    heights,
+  };
+}
