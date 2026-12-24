@@ -1,15 +1,20 @@
 /**
- * Root layout — theme class on <html> is owned by next-themes (Providers);
- * suppressHydrationWarning avoids a benign class/style mismatch on first paint.
- * time by next/font and self-hosted from .next afterward — no runtime
- * font requests, which keeps the local-first promise.
+ * Root layout — the light/dark class on <html> is owned by next-themes
+ * (Providers). The look is owned by lib/theme: the rules for all looks are in
+ * the stylesheet (lib/theme/looks.css), and the server always sends an empty
+ * <style id="ws-look">. The script after it applies this browser's choice before
+ * the first paint. Both change <html> before React arrives, which is what
+ * suppressHydrationWarning is for.
+ * Fonts are files installed with the app (lib/theme/fonts.ts). Nothing is
+ * fetched from a font service, by the build or by the page.
  */
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import { Geist } from "next/font/google";
+import "./look.css";
+import "@/lib/theme/looks.css";
+import { BOOT_SCRIPT, STYLE_ID } from "@/lib/theme/css";
+import { geist } from "@/lib/theme/fonts";
 import { cn } from "@/lib/utils";
-
-const geist = Geist({subsets:['latin'],variable:'--font-sans'});
 
 export const metadata: Metadata = {
   title: "Wavesmith",
@@ -37,6 +42,7 @@ import { MiniPlayer } from "@/components/mini-player";
 import { KeyboardPlayer } from "@/components/keyboard-player";
 import { OnboardingTour } from "@/components/onboarding-tour";
 import { PageFrame, StudioNav } from "@/components/studio-nav";
+import { LookRuntime } from "@/components/theme/look-runtime";
 
 export default function RootLayout({
   children,
@@ -49,7 +55,16 @@ export default function RootLayout({
       suppressHydrationWarning
       className={cn("h-full antialiased", "font-sans", geist.variable)}
     >
+      <head>
+        <style id={STYLE_ID} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: "" }} />
+        <script dangerouslySetInnerHTML={{ __html: BOOT_SCRIPT }} />
+      </head>
       <body className="min-h-full flex flex-col bg-background text-foreground">
+        <div className="ws-backdrop" aria-hidden="true">
+          <div className="ws-backdrop-art" />
+          <div className="ws-backdrop-grain" />
+        </div>
+        <LookRuntime />
         <Providers>
           <SetupGate>
             <StatusBanner />

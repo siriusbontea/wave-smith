@@ -23,7 +23,7 @@ Screenshots in this README are from demo mode. Playback is the bundled sample cl
 - **Playback** — one global player + waveform; seeking works (HTTP Range support)
 - **Stems** — Demucs separation → vocals / drums / bass / other + ZIP download
 - **MIDI** — approximate audio→MIDI transcription (Basic Pitch) from full mix or individual stems
-- **Settings** — engine health, storage stats, light/dark theme, local-only or optional Grok hybrid, unrestricted lyrics, optional test generation
+- **Settings** — engine health, storage stats, light or dark, eight looks with adjustable colors, local-only or optional Grok hybrid, unrestricted lyrics, optional test generation
 
 Optional **Generate Lyrics** uses a local [Ollama](https://ollama.com) model. If Ollama is not installed, that button hides and everything else still works.
 
@@ -201,6 +201,16 @@ Home Wi-Fi is an extra switch in Settings. It is plain HTTP, and it does not com
     <td>After pairing</td>
   </tr>
 </table>
+
+### Appearance
+
+Open **Settings** and scroll to **Appearance**.
+
+- **Light or dark**, or follow the system.
+- **Look.** Wavesmith is the standard one. Classic, Studio Violet, Neon Tape, Warm Analog, Paper Zine, Aurora Glass, and Mainstage change the type, shapes, covers, and backdrop too.
+- **Colors.** Change the accent and the background of the look you use. If a color would make words hard to read, Wavesmith uses the nearest shade that works and tells you. **Use the look's own colors** puts them back.
+
+The look is saved in the browser, so a paired phone has its own. The pairing page always looks the same. Every font comes with the app. None is fetched from a font service.
 
 ### Languages & lyrics
 
@@ -472,4 +482,5 @@ For git commits in this repo, use the author identity documented in `AGENTS.md`.
 ### Third-party components
 
 - **[ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5)** — music engine (MIT; cloned at setup, not vendored in git). Wavesmith communicates with it as a separate process.
+- **Fonts** — installed as [Fontsource](https://fontsource.org) packages, each under the SIL Open Font License 1.1.
 - Other dependencies — see `package.json` and `pnpm-lock.yaml`; each package retains its own license.

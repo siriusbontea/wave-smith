@@ -4,13 +4,13 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTheme } from "next-themes";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Appearance } from "@/components/settings/appearance";
 import { PhoneAccess } from "@/components/settings/phone-access";
 import { forge, withWavesmithHeaders } from "@/lib/client/api";
 import { reportActionError } from "@/lib/client/report-error";
@@ -119,7 +119,6 @@ async function patchSettings(body: Record<string, unknown>): Promise<void> {
 }
 
 export function SettingsView() {
-  const { theme, setTheme } = useTheme();
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery({
     queryKey: ["settings"],
@@ -350,44 +349,19 @@ export function SettingsView() {
         </p>
       </section>
 
-      <section className="rounded-xl border bg-card p-4">
-        <h2 className="font-medium">Appearance</h2>
-        {onPhone ? (
-          <p className="mt-3 text-sm text-muted-foreground">Change this on the computer.</p>
-        ) : (
-        <div className="mt-3 flex items-center gap-3">
-          <Label htmlFor="theme">Theme</Label>
-          <Select
-            value={theme ?? "dark"}
-            onValueChange={(v) => {
-              setTheme(v);
-              themeMutation.mutate(v);
-            }}
-          >
-            <SelectTrigger id="theme" className="w-36" data-testid="theme-select">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="dark">Dark</SelectItem>
-              <SelectItem value="light">Light</SelectItem>
-              <SelectItem value="system">System</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        )}
-      </section>
+      <Appearance onModeSaved={onPhone ? undefined : (mode) => themeMutation.mutate(mode)} />
 
       <section className="rounded-xl border bg-card p-4">
         <h2 className="font-medium">Storage</h2>
         <dl className="mt-3 grid gap-2 text-sm">
           {data.paths ? (
             <>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Data directory</dt>
+              <div className="flex min-w-0 justify-between gap-4">
+                <dt className="shrink-0 text-muted-foreground">Data directory</dt>
                 <dd className="truncate font-mono text-xs">{data.paths.dataDir}</dd>
               </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Audio directory</dt>
+              <div className="flex min-w-0 justify-between gap-4">
+                <dt className="shrink-0 text-muted-foreground">Audio directory</dt>
                 <dd className="truncate font-mono text-xs">{data.paths.audioDir}</dd>
               </div>
             </>

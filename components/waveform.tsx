@@ -9,10 +9,13 @@
 import { useEffect, useRef } from "react";
 import WaveSurfer from "wavesurfer.js";
 import { playerAudio, usePlayer } from "@/lib/audio/store";
+import { useLook } from "@/lib/theme/store";
 
 export function Waveform({ songId }: { songId: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
+  /** The file this waveform has already asked for. */
+  const drawnRef = useRef("");
   const { current } = usePlayer();
 
   useEffect(() => {
@@ -42,13 +45,15 @@ export function Waveform({ songId }: { songId: string }) {
       interact: true,
     });
     wsRef.current = ws;
-    const theme = new MutationObserver(() => {
-      ws.setOptions(colors());
-    });
+    drawnRef.current = media.src; // wavesurfer draws what the element holds
+    const recolor = () => ws.setOptions(colors());
+    const theme = new MutationObserver(recolor);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    const unsubscribeLook = useLook.subscribe(recolor);
 
     return () => {
       theme.disconnect();
+      unsubscribeLook();
       ws.destroy();
       wsRef.current = null;
     };
@@ -59,15 +64,12 @@ export function Waveform({ songId }: { songId: string }) {
     const ws = wsRef.current;
     const media = playerAudio();
     if (!ws || !media || current?.id !== songId || !current.audioPath) return;
-    // The shared audio element already fetched this file when the song was staged.
-    // Loading it again aborts that request.
-    try {
-      const srcPath = decodeURIComponent(new URL(media.src, window.location.href).pathname);
-      if (srcPath.endsWith(current.audioPath)) return;
-    } catch {
-      /* fall through and load */
-    }
-    void ws.load(`/api/audio/${current.audioPath}`).catch((err: unknown) => {
+    // media.src is absolute, so wavesurfer sees the element already holds this
+    // file and leaves playback alone.
+    const src = media.src;
+    if (drawnRef.current === src) return;
+    drawnRef.current = src;
+    void ws.load(src).catch((err: unknown) => {
       // wavesurfer aborts an in-flight peak fetch when load() is called again.
       if (!(err instanceof DOMException && err.name === "AbortError")) {
         console.warn("[waveform] load failed", err);

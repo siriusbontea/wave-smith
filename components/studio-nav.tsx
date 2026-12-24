@@ -32,12 +32,12 @@ export function StudioNav() {
     staleTime: 15_000,
   });
   return (
-    <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
-      <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 sm:h-14 sm:gap-4 sm:px-4">
-        <Link href="/" className="text-lg font-semibold tracking-tight">
+    <header className="ws-nav sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
+      <div className="ws-nav-row mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 sm:h-14 sm:gap-4 sm:px-4">
+        <Link href="/" className="ws-brand text-lg font-semibold tracking-tight">
           Wavesmith
         </Link>
-        <nav aria-label="Create, edit, and library" className="flex min-w-0 flex-wrap items-center gap-1">
+        <nav aria-label="Create, edit, and library" className="ws-nav-links flex min-w-0 flex-wrap items-center gap-1">
           {LINKS.map((link) => {
             const active = link.current(pathname);
             return (
@@ -55,7 +55,7 @@ export function StudioNav() {
             );
           })}
         </nav>
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div className="ws-nav-status ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
           {health?.phone?.listening ? (
             <Link
               href="/settings"

@@ -3,6 +3,10 @@
  * Spotify-style: art, title, play/pause, seek, elapsed/total. Lives in the
  * root layout so it persists across navigation, powered by the single global
  * audio element (lib/audio/store.ts). Hidden until something is loaded.
+ * On a phone the seek bar has its own line. The title gives way to the play
+ * button beside it (12 spacing units: the button and one gap), so a long title
+ * is cut short on screen and stays whole for a screen reader. In a wider window
+ * the seek bar shares the line, and wraps to its own when the title is long.
  */
 "use client";
 
@@ -22,11 +26,11 @@ export function MiniPlayer() {
   return (
     <div
       data-testid="mini-player"
-      className="sticky bottom-0 z-20 flex flex-wrap items-center gap-3 border-t bg-card/95 px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur"
+      className="ws-player sticky bottom-0 z-20 flex flex-wrap items-center gap-3 border-t bg-card/95 px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur"
     >
-      <Link href={`/library/${current.id}`} className="flex min-w-0 items-center gap-3">
+      <Link href={`/library/${current.id}`} className="flex min-w-0 items-center gap-3 max-sm:max-w-[calc(100%-(--spacing(12)))]">
         <CoverArt seed={current.artSeed} className="size-11 shrink-0 rounded" />
-        <span className="truncate text-sm font-medium">{current.title}</span>
+        <span className="truncate text-sm font-medium" title={current.title}>{current.title}</span>
       </Link>
 
       <button
@@ -46,7 +50,7 @@ export function MiniPlayer() {
           max={100}
           step={0.1}
           onValueChange={([v]) => seek(((v ?? 0) / 100) * total)}
-          className="min-w-24 flex-1"
+          className="ws-seek min-w-24 flex-1"
         />
         <span>{formatTime(total)}</span>
       </div>

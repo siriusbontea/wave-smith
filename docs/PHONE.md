@@ -32,7 +32,9 @@ Each phone shows its name, when it paired, when it was last seen, and its addres
 
 - Reach the music engine, Ollama, or anything except through Wavesmith.
 - See or change the xAI key.
-- Turn on Grok, change the lyrics setting, change the theme stored on the computer, run test generation, or import a library file. Do those on the computer.
+- Turn on Grok, change the lyrics setting, change the light or dark setting stored on the computer, run test generation, or import a library file. Do those on the computer.
+
+A phone can choose its own look, colors, and light or dark in Settings. They stay on that phone.
 
 The phone can still create songs, play them, edit them, and download them.
 

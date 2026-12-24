@@ -517,7 +517,7 @@ export function CreateForm() {
       <Button
         size="lg"
         data-testid="forge"
-        className="h-12 text-base font-semibold"
+        className="ws-cta h-12 text-base font-semibold"
         disabled={!canForge}
         onClick={() => {
           void held
