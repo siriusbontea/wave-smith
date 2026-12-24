@@ -15,7 +15,7 @@ export const STEM_NAMES = ["vocals", "drums", "bass", "other"] as const;
 export type StemName = (typeof STEM_NAMES)[number];
 
 const DEMUCS_INSTALL_HINT =
-  'Run ./scripts/setup.sh — or: uv tool install --python 3.12 --with "torchaudio<2.9" --with soundfile demucs==4.0.1';
+  "run the Wavesmith installer again to add it (the Guide's troubleshooting section has the manual command)";
 
 let cachedDemucsBin: string | null | undefined;
 
@@ -95,16 +95,16 @@ export async function separateStems(
   // demucs writes: <out>/htdemucs/<basename>/<stem>.wav
   const modelDir = path.join(workDir, "htdemucs");
   if (!fs.existsSync(modelDir)) {
-    throw new Error("Demucs produced no output — run scripts/setup.sh to install demucs");
+    throw new Error(`Stem separation produced nothing — ${DEMUCS_INSTALL_HINT}`);
   }
-  const trackDirs = fs.readdirSync(modelDir).map((d) => path.join(modelDir, d));
+  const trackDirs = fs.readdirSync(/*turbopackIgnore: true*/ modelDir).map((d) => path.join(modelDir, d));
   const trackDir = trackDirs[0];
-  if (!trackDir) throw new Error("Demucs output directory is empty");
+  if (!trackDir) throw new Error("Stem separation produced nothing — try again.");
 
   const out: Partial<Record<StemName, string>> = {};
   for (const name of STEM_NAMES) {
     const src = path.join(trackDir, `${name}.wav`);
-    if (!fs.existsSync(src)) throw new Error(`Demucs missing stem: ${name}`);
+    if (!fs.existsSync(src)) throw new Error(`Stem separation did not produce the ${name} stem — try again.`);
     const dest = path.join(stemsDir, `${name}.wav`);
     fs.copyFileSync(src, dest);
     out[name] = dest;
@@ -129,7 +129,7 @@ function resolveDemucsPython(bin: string): string {
 function assertDemucsAudioIo(): Promise<void> {
   const bin = resolveDemucsBin();
   if (!bin) {
-    return Promise.reject(new Error(`demucs not available — ${DEMUCS_INSTALL_HINT}`));
+    return Promise.reject(new Error(`Stem separation (Demucs) is not installed — ${DEMUCS_INSTALL_HINT}`));
   }
   const py = resolveDemucsPython(bin);
   return new Promise((resolve, reject) => {
@@ -146,7 +146,7 @@ function assertDemucsAudioIo(): Promise<void> {
       stderr += d.toString();
     });
     proc.on("error", (err) =>
-      reject(new Error(`demucs Python not runnable: ${err.message} (${DEMUCS_INSTALL_HINT})`)),
+      reject(new Error(`Stem separation (Demucs) could not start: ${err.message} — ${DEMUCS_INSTALL_HINT}`)),
     );
     proc.on("close", (code) =>
       code === 0
@@ -163,7 +163,7 @@ function assertDemucsAudioIo(): Promise<void> {
 function runDemucs(inputAbs: string, outDir: string): Promise<void> {
   const bin = resolveDemucsBin();
   if (!bin) {
-    return Promise.reject(new Error(`demucs not available — ${DEMUCS_INSTALL_HINT}`));
+    return Promise.reject(new Error(`Stem separation (Demucs) is not installed — ${DEMUCS_INSTALL_HINT}`));
   }
   return new Promise((resolve, reject) => {
     const proc = spawn(bin, ["-n", "htdemucs", "-o", outDir, inputAbs], {
@@ -174,10 +174,10 @@ function runDemucs(inputAbs: string, outDir: string): Promise<void> {
       stderr += d.toString();
     });
     proc.on("error", (err) =>
-      reject(new Error(`demucs not available: ${err.message} (${DEMUCS_INSTALL_HINT})`)),
+      reject(new Error(`Stem separation (Demucs) could not start: ${err.message} — ${DEMUCS_INSTALL_HINT}`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`demucs exited ${code}: ${stderr.slice(-500)}`)),
+      code === 0 ? resolve() : reject(new Error(`Stem separation stopped unexpectedly (code ${code}): ${stderr.slice(-500)}`)),
     );
   });
 }

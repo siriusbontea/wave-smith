@@ -15,7 +15,7 @@ import type { MIDI_SOURCES } from "@/db/schema";
 export type MidiSource = (typeof MIDI_SOURCES)[number];
 
 const INSTALL_HINT =
-  'Run ./scripts/setup.sh — or: uv tool install --python 3.12 --with "setuptools<81" --with onnxruntime --with "scipy==1.11.4" "basic-pitch[onnx]"';
+  "run the Wavesmith installer again to add it (the Guide's troubleshooting section has the manual command)";
 
 let cachedBin: string | null | undefined;
 
@@ -69,7 +69,7 @@ function resolveBasicPitchPython(bin: string): string {
 function assertBasicPitchRuntime(): Promise<void> {
   const bin = resolveBasicPitchBin();
   if (!bin) {
-    return Promise.reject(new Error(`basic-pitch not available — ${INSTALL_HINT}`));
+    return Promise.reject(new Error(`MIDI export (Basic Pitch) is not installed — ${INSTALL_HINT}`));
   }
   const py = resolveBasicPitchPython(bin);
   return new Promise((resolve, reject) => {
@@ -86,7 +86,7 @@ function assertBasicPitchRuntime(): Promise<void> {
       stderr += d.toString();
     });
     proc.on("error", (err) =>
-      reject(new Error(`basic-pitch Python not runnable: ${err.message} (${INSTALL_HINT})`)),
+      reject(new Error(`MIDI export (Basic Pitch) could not start: ${err.message} — ${INSTALL_HINT}`)),
     );
     proc.on("close", (code) =>
       code === 0
@@ -137,11 +137,11 @@ export async function transcribeToMidi(
   onProgress?.(0.9, "Collecting MIDI file...");
 
   const produced = fs
-    .readdirSync(workDir)
+    .readdirSync(/*turbopackIgnore: true*/ workDir)
     .filter((f) => f.endsWith(".mid") || f.endsWith(".midi"))
     .map((f) => path.join(workDir, f));
   if (produced.length === 0) {
-    throw new Error("basic-pitch produced no MIDI — try a shorter clip or a stem track");
+    throw new Error("No notes were found — try a single stem (bass or vocals work best) instead of the full song.");
   }
   fs.copyFileSync(produced[0]!, destAbs);
   fs.rmSync(workDir, { recursive: true, force: true });
@@ -156,7 +156,7 @@ function runBasicPitch(
 ): Promise<void> {
   const bin = resolveBasicPitchBin();
   if (!bin) {
-    return Promise.reject(new Error(`basic-pitch not available — ${INSTALL_HINT}`));
+    return Promise.reject(new Error(`MIDI export (Basic Pitch) is not installed — ${INSTALL_HINT}`));
   }
   return new Promise((resolve, reject) => {
     const proc = spawn(
@@ -182,10 +182,10 @@ function runBasicPitch(
       }
     });
     proc.on("error", (err) =>
-      reject(new Error(`basic-pitch not available: ${err.message} (${INSTALL_HINT})`)),
+      reject(new Error(`MIDI export (Basic Pitch) could not start: ${err.message} — ${INSTALL_HINT}`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`basic-pitch exited ${code}: ${stderr.slice(-600)}`)),
+      code === 0 ? resolve() : reject(new Error(`MIDI export stopped unexpectedly (code ${code}): ${stderr.slice(-600)}`)),
     );
   });
 }

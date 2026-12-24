@@ -1,12 +1,18 @@
 /**
- * components/onboarding-tour.tsx — skippable 4-step tour on first launch (spec §9.5, M6).
- * Persisted in settings.onboarding_complete so it shows once.
+ * components/onboarding-tour.tsx — the first-launch welcome (spec §9.5).
+ *
+ * One card, shown once: it offers the setup screen (which looks at the
+ * computer and suggests models) or lets the person dive straight in. Either
+ * way the choice is remembered in settings.onboarding_complete. The setup
+ * screen itself carries the "how it works" tips, so there is no separate
+ * click-through tour to sit through.
  */
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 
@@ -28,37 +34,14 @@ async function completeOnboarding(): Promise<void> {
   });
 }
 
-const STEPS = [
-  {
-    title: "Create",
-    body: "Describe the song you want on the Create page — pick a preset or write your own prompt.",
-    path: "/",
-  },
-  {
-    title: "Forge",
-    body: "Hit Forge to queue generation. Wavesmith forges full tracks with vocals, entirely on your machine.",
-    path: "/",
-  },
-  {
-    title: "Library",
-    body: "Finished songs land in your Library — grouped variations, cover art, favorites, and search.",
-    path: "/library",
-  },
-  {
-    title: "Player",
-    body: "Use the mini-player at the bottom to play and seek anywhere. Press Space to toggle (when not typing).",
-    path: "/library",
-  },
-] as const;
-
 export function OnboardingTour() {
   const pathname = usePathname();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { data } = useQuery({ queryKey: ["settings"], queryFn: fetchSettings });
-  const [step, setStep] = useState(0);
   const [dismissed, setDismissed] = useState(false);
 
-  const doneMutation = useMutation({
+  const skip = useMutation({
     mutationFn: completeOnboarding,
     onSuccess: () => {
       setDismissed(true);
@@ -66,53 +49,38 @@ export function OnboardingTour() {
     },
   });
 
-  if (dismissed || data?.settings.onboarding_complete === "1") return null;
-
-  const current = STEPS[step]!;
-  const onPath = pathname === current.path || (current.path === "/" && pathname === "/");
+  // The setup screen is the welcome's destination — never cover it.
+  if (dismissed || !data || data.settings.onboarding_complete === "1" || pathname.startsWith("/setup")) {
+    return null;
+  }
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
       data-testid="onboarding-tour"
       role="dialog"
-      aria-label="Welcome tour"
+      aria-modal="true"
+      aria-labelledby="welcome-title"
     >
       <Card className="w-full max-w-md p-6 shadow-xl">
-        <p className="text-xs font-medium text-muted-foreground">
-          Step {step + 1} of {STEPS.length}
+        <BrandMark className="size-9" />
+        <h2 id="welcome-title" className="mt-3 text-xl font-semibold">
+          Welcome to Wavesmith
+        </h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Describe a song and Wavesmith makes it — vocals and all — right here on your computer. Nothing is
+          uploaded, and there is no account.
         </p>
-        <h2 className="mt-1 text-lg font-semibold">{current.title}</h2>
-        <p className="mt-2 text-sm text-muted-foreground">{current.body}</p>
-        {!onPath && (
-          <p className="mt-2 text-xs text-amber-400">
-            Open the {current.title} page to continue, or skip the tour.
-          </p>
-        )}
-        <div className="mt-6 flex justify-between gap-2">
-          <Button
-            variant="ghost"
-            data-testid="tour-skip"
-            onClick={() => doneMutation.mutate()}
-          >
-            Skip tour
+        <p className="mt-2 text-sm text-muted-foreground">
+          A quick setup checks your computer and suggests settings that suit it. It takes a minute or two.
+        </p>
+        <div className="mt-6 flex flex-wrap justify-between gap-2">
+          <Button variant="ghost" data-testid="tour-skip" onClick={() => skip.mutate()} disabled={skip.isPending}>
+            Skip for now
           </Button>
-          <div className="flex gap-2">
-            {step > 0 && (
-              <Button variant="outline" onClick={() => setStep((s) => s - 1)}>
-                Back
-              </Button>
-            )}
-            {step < STEPS.length - 1 ? (
-              <Button data-testid="tour-next" onClick={() => setStep((s) => s + 1)} disabled={!onPath}>
-                Next
-              </Button>
-            ) : (
-              <Button data-testid="tour-finish" onClick={() => doneMutation.mutate()}>
-                Got it
-              </Button>
-            )}
-          </div>
+          <Button data-testid="tour-setup" onClick={() => router.push("/setup")}>
+            Set up Wavesmith
+          </Button>
         </div>
       </Card>
     </div>

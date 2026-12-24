@@ -1,13 +1,23 @@
 /**
- * components/status-banner.tsx — the first-run honesty banner (spec §9.1).
- * Three states from /api/health: offline → how to start; starting → the
- * one-time model download/warm-up message with elapsed time; ready → hidden.
+ * components/status-banner.tsx — the honesty banner under the header
+ * (spec §9.1). Driven by /api/health; hidden when everything is ready.
+ *
+ *   app unreachable      → say so, and what to do
+ *   hosted engine issue  → the service's reason (missing key…) + Settings link
+ *   local engine offline → how to get it running
+ *   local engine loading → the one-time warm-up message with elapsed time
+ *
+ * Written for someone who makes music, not software: no command names, no
+ * addresses. The Guide's troubleshooting section carries the technical detail.
  */
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { fetchHealth } from "@/lib/client/api";
+
+const LINK = "font-medium underline underline-offset-2";
 
 export function StatusBanner() {
   const { data, isError, isLoading } = useQuery({
@@ -36,37 +46,51 @@ export function StatusBanner() {
 
   if (isError) {
     return (
-      <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
-        <span className="font-medium">Wavesmith app not reachable.</span> The API returned an error
-        (often because only the engine is running, or the dev server stopped). Run{" "}
-        <code className="rounded bg-muted px-1 py-0.5">./scripts/dev.sh</code> and open{" "}
-        <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:3000</code>.
+      <div role="status" data-testid="status-banner" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
+        <span className="font-medium">Wavesmith has stopped responding.</span> Quit it and start it again.
+        Your songs are safe — they are saved as they are made.
       </div>
     );
   }
 
   if (isLoading || !data || state === "ready") return null;
 
+  const hosted = data.engine.provider && data.engine.provider !== "local" && data.engine.provider !== "mock";
+
+  if (state === "offline" && hosted) {
+    return (
+      <div role="status" data-testid="status-banner" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
+        <span className="font-medium">The music service isn&apos;t ready.</span>{" "}
+        {data.engine.problem ?? "It could not be reached."}{" "}
+        <Link href="/settings" className={LINK}>
+          Open Settings
+        </Link>{" "}
+        to fix it or switch back to the engine on this computer.
+      </div>
+    );
+  }
+
   if (state === "offline") {
     return (
-      <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
-        <span className="font-medium">Engine offline.</span> Start Wavesmith with{" "}
-        <code className="rounded bg-muted px-1 py-0.5">scripts/dev.sh</code> — see the README for
-        first-time setup.
+      <div role="status" data-testid="status-banner" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
+        <span className="font-medium">The music engine isn&apos;t running.</span> Quit Wavesmith and start it
+        again — the engine starts with it. You can still browse and play your Library.{" "}
+        <Link href="/guide#troubleshooting" className={LINK}>
+          Still stuck?
+        </Link>
       </div>
     );
   }
 
   return (
-    <div role="status" className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm">
-      <span className="font-medium">Engine starting…</span> First run downloads several GB of
-      model weights — this happens once. Warm-up takes about a minute with weights on disk.
-      <span className="text-muted-foreground"> ({elapsed}s elapsed)</span>
+    <div role="status" data-testid="status-banner" className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm">
+      <span className="font-medium">The music engine is warming up…</span> This takes about a minute. The
+      very first start also downloads several GB of models, once.
+      <span className="text-muted-foreground"> ({elapsed}s so far)</span>
       {elapsed >= 90 ? (
         <span className="mt-1 block text-muted-foreground">
-          Models load on your first <strong>Forge</strong> — stem separation uses Demucs separately
-          and does not need the engine. If Forge also fails, restart{" "}
-          <code className="rounded bg-muted px-1 py-0.5">./scripts/dev.sh</code>.
+          Taking a while? You can press <strong>Forge</strong> anyway — your song waits in line and starts as
+          soon as the engine is ready. Splitting stems and exporting MIDI work in the meantime.
         </span>
       ) : null}
     </div>
