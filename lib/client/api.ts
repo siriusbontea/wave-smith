@@ -31,6 +31,8 @@ export interface JobView {
         demoUnchanged?: boolean;
         /** Demo edits: nothing changed. Hosted engines: fewer songs than asked for, and why. */
         message?: string;
+        /** Songs are fine, but another planning model than the wanted one was loaded. */
+        note?: string;
       }
     | { stemIds: string[]; songId: string }
     | { midiId: string; songId: string; source: string }

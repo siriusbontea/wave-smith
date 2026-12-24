@@ -37,6 +37,7 @@ import { describeMusicEngine, resolveEngine, setMusicEngine, summarizeMusicEngin
 import { MUSIC_ENGINES } from "@/lib/engine/hosted-catalog";
 import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
 import { getLyricsClient } from "@/lib/lyrics";
+import { writerModel } from "@/lib/lyrics/writer-model";
 import { authorizeWrite, classifyRequest, rejectedResponse, requestHost } from "@/lib/phone/access";
 
 export const dynamic = "force-dynamic";
@@ -108,7 +109,7 @@ export async function GET(req: Request) {
     },
     engine,
     musicEngine: viaPhone ? summarizeMusicEngine() : describeMusicEngine(),
-    lyrics: { available: lyricsAvailable, model: env.LYRICS_MODEL },
+    lyrics: { available: lyricsAvailable, model: writerModel() },
     mockEngine: env.MOCK_ENGINE,
     extend: {
       model: BASE_DIT_MODEL,

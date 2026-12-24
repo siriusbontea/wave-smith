@@ -14,6 +14,7 @@ import { Appearance } from "@/components/settings/appearance";
 import { MusicEngine, type MusicEngineState } from "@/components/settings/music-engine";
 import { type OtherServiceState, OtherService, UnusedKeys } from "@/components/settings/other-service";
 import { PhoneAccess } from "@/components/settings/phone-access";
+import { ThisComputer, WritingModel } from "@/components/settings/this-computer";
 import { forge, withWavesmithHeaders } from "@/lib/client/api";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
@@ -262,6 +263,7 @@ export function SettingsView() {
             Run test generation
           </Button>
         )}
+        {onPhone ? null : <ThisComputer hosted={hosted?.name ?? null} />}
       </section>
 
       <section className="rounded-xl border bg-card p-4" data-testid="connection-settings">
@@ -406,8 +408,9 @@ export function SettingsView() {
             ? "Demo writer. Ollama is not connected."
             : data.lyrics.available
               ? `Connected — model ${data.lyrics.model}`
-              : "Not available — Generate lyrics stays hidden until Ollama is running."}
+              : `Not available. The local writer needs Ollama running, with the model ${data.lyrics.model}.`}
         </p>
+        {onPhone ? null : <WritingModel />}
       </section>
 
       <Appearance onModeSaved={onPhone ? undefined : (mode) => themeMutation.mutate(mode)} />

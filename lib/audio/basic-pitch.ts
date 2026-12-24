@@ -5,13 +5,13 @@
  * on Py3.12). Output lands in DATA_DIR/audio/<songId>/midi/<source>.mid.
  * MOCK_ENGINE=1 copies public/demo-transcription.mid so tests stay fast.
  */
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
 import type { MIDI_SOURCES } from "@/db/schema";
 import { NOTES_SETUP } from "@/lib/setup-hints";
+import { startProgram } from "@/cli/start-program";
 
 export { NOTES_SETUP };
 export type MidiSource = (typeof MIDI_SOURCES)[number];
@@ -29,13 +29,13 @@ export function resolveBasicPitchBin(): string | null {
 
   const home = os.homedir();
   candidates.push(
-    path.join(home, ".local/bin/basic-pitch"),
-    path.join(home, ".local/share/uv/tools/basic-pitch/bin/basic-pitch"),
+    path.join(/*turbopackIgnore: true*/ home, ".local/bin/basic-pitch"),
+    path.join(/*turbopackIgnore: true*/ home, ".local/share/uv/tools/basic-pitch/bin/basic-pitch"),
   );
 
   if (process.env.PATH) {
     for (const dir of process.env.PATH.split(path.delimiter)) {
-      if (dir) candidates.push(path.join(dir, "basic-pitch"));
+      if (dir) candidates.push(path.join(/*turbopackIgnore: true*/ dir, "basic-pitch"));
     }
   }
 
@@ -64,7 +64,7 @@ function resolveBasicPitchPython(bin: string): string {
   } catch {
     /* use bin */
   }
-  return path.join(path.dirname(resolved), "python3.12");
+  return path.join(/*turbopackIgnore: true*/ path.dirname(resolved), "python3.12");
 }
 
 /** ONNX + pinned scipy are required on this platform (verified M0). */
@@ -75,7 +75,7 @@ function assertBasicPitchRuntime(): Promise<void> {
   }
   const py = resolveBasicPitchPython(bin);
   return new Promise((resolve, reject) => {
-    const proc = spawn(
+    const proc = startProgram(
       py,
       [
         "-c",
@@ -113,9 +113,9 @@ export async function transcribeToMidi(
   source: MidiSource,
   onProgress?: (fraction: number, stage: string) => void,
 ): Promise<string> {
-  const midiDir = path.join(env.audioDir, songId, "midi");
+  const midiDir = path.join(/*turbopackIgnore: true*/ env.audioDir, songId, "midi");
   fs.mkdirSync(midiDir, { recursive: true });
-  const destAbs = path.join(midiDir, `${source}.mid`);
+  const destAbs = path.join(/*turbopackIgnore: true*/ midiDir, `${source}.mid`);
 
   if (env.MOCK_ENGINE) {
     onProgress?.(0.5, "Transcribing (mock)...");
@@ -126,7 +126,7 @@ export async function transcribeToMidi(
 
   await assertBasicPitchRuntime();
 
-  const workDir = path.join(midiDir, `_bp_out_${source}`);
+  const workDir = path.join(/*turbopackIgnore: true*/ midiDir, `_bp_out_${source}`);
   fs.rmSync(workDir, { recursive: true, force: true });
   fs.mkdirSync(workDir, { recursive: true });
 
@@ -141,7 +141,7 @@ export async function transcribeToMidi(
   const produced = fs
     .readdirSync(workDir)
     .filter((f) => f.endsWith(".mid") || f.endsWith(".midi"))
-    .map((f) => path.join(workDir, f));
+    .map((f) => path.join(/*turbopackIgnore: true*/ workDir, f));
   if (produced.length === 0) {
     throw new Error("No notes file was made. Try a shorter song, or one part of it.");
   }
@@ -161,7 +161,7 @@ function runBasicPitch(
     return Promise.reject(new Error(`basic-pitch not available — ${INSTALL_HINT}`));
   }
   return new Promise((resolve, reject) => {
-    const proc = spawn(
+    const proc = startProgram(
       bin,
       ["--model-serialization", "onnx", "--save-midi", outDir, inputAbs],
       { stdio: ["ignore", "pipe", "pipe"] },

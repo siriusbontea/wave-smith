@@ -15,11 +15,16 @@ const globalForEngine = globalThis as unknown as {
   __wavesmithEngine?: EngineClient;
 };
 
+/** Loaded late, so that a broken database does not stop /api/health from answering. */
+async function choosePlanningModel(): Promise<string> {
+  return (await import("./planning-model")).planningModelToLoad();
+}
+
 export function getEngineClient(): EngineClient {
   if (!globalForEngine.__wavesmithEngine) {
     globalForEngine.__wavesmithEngine = env.MOCK_ENGINE
       ? new MockEngineClient()
-      : new AceStepClient();
+      : new AceStepClient(undefined, choosePlanningModel);
   }
   return globalForEngine.__wavesmithEngine;
 }

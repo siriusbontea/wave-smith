@@ -52,8 +52,8 @@ export async function alignLyrics(input: {
   const script = path.resolve("scripts/align_lyrics.py");
   if (!fs.existsSync(script)) throw new Error("scripts/align_lyrics.py is missing.");
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-align-"));
-  const lyricsPath = path.join(dir, "lyrics.txt");
+  const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "ws-align-"));
+  const lyricsPath = path.join(/*turbopackIgnore: true*/ dir, "lyrics.txt");
   fs.writeFileSync(lyricsPath, input.lyrics, "utf8");
   try {
     const stdout = await runAligner(python, script, input.audioAbs, lyricsPath, input.language);

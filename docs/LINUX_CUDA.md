@@ -18,6 +18,10 @@ Wavesmith targets macOS + Apple Silicon. On Linux you would need:
 - Pre-download weights with `acestep-download` inside the engine directory.
 - Record any API differences in `docs/DECISIONS.md` if you get it working.
 
+## What Settings shows
+
+Before the engine is installed, **Settings → Engine → This computer** estimates from the first card that `nvidia-smi` lists. **This was never run on a real card**: only the reading of its output is tested, with sample text. Once the engine is installed, its own check is used instead, which was only run on a Mac.
+
 ## GPU in Docker
 
 Upstream may ship Docker assets. On Linux, `nvidia-container-toolkit` is typically required for GPU passthrough. **No docker-compose is provided in this repo** — the macOS build agent cannot verify GPU containers.

@@ -26,7 +26,7 @@ export type ServiceKeySource = "env" | "file" | "none";
 export const KEY_PATTERN = /^[\x21-\x7e]+$/;
 
 export function serviceKeyPath(id: KeyId): string {
-  return path.join(env.dataDir, KEY_PLACES[id].keyFile);
+  return path.join(/*turbopackIgnore: true*/ env.dataDir, KEY_PLACES[id].keyFile);
 }
 
 export function readServiceKey(id: KeyId): { key: string | null; source: ServiceKeySource } {
@@ -38,7 +38,7 @@ export function readServiceKey(id: KeyId): { key: string | null; source: Service
 
 function readKeyFile(id: KeyId): string | null {
   try {
-    return fs.readFileSync(serviceKeyPath(id), "utf8").trim() || null;
+    return fs.readFileSync(/*turbopackIgnore: true*/ serviceKeyPath(id), "utf8").trim() || null;
   } catch {
     // No file, or one we cannot read: no key.
     return null;

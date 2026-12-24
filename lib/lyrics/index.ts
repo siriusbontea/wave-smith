@@ -15,7 +15,7 @@ export function getLyricsClient(): LyricsClient {
   if (!globalForLyrics.__wavesmithLyrics) {
     globalForLyrics.__wavesmithLyrics = env.MOCK_ENGINE
       ? new MockLyricsClient()
-      : new OllamaLyricsClient();
+      : new OllamaLyricsClient(undefined, async () => (await import("./writer-model")).writerModel());
   }
   return globalForLyrics.__wavesmithLyrics;
 }

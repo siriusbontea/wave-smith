@@ -1,6 +1,7 @@
 /**
  * lib/lyrics/ollama.ts — OllamaLyricsClient: lyric writing via a user-run
- * Ollama instance (spec §6.2). Endpoint/model from LYRICS_LLM_URL / LYRICS_MODEL.
+ * Ollama instance (spec §6.2). Endpoint from LYRICS_LLM_URL; the
+ * model is chosen in Settings, else LYRICS_MODEL (lib/lyrics/writer-model.ts).
  *
  * System prompt requirements (spec §6.2): professional songwriter persona;
  * output ONLY lyrics using the engine's structure-tag format ([verse]/[chorus]
@@ -25,9 +26,13 @@ Rules:
 export class OllamaLyricsClient implements LyricsClient {
   constructor(
     private readonly baseUrl: string = env.LYRICS_LLM_URL,
-    private readonly model: string = env.LYRICS_MODEL,
+    private readonly model: string | (() => Promise<string>) = env.LYRICS_MODEL,
   ) {
     assertLoopbackBaseUrl(this.baseUrl, "LYRICS_LLM_URL");
+  }
+
+  private async modelName(): Promise<string> {
+    return typeof this.model === "string" ? this.model : this.model();
   }
 
   async available(): Promise<boolean> {
@@ -41,7 +46,8 @@ export class OllamaLyricsClient implements LyricsClient {
       const names = (body.models ?? []).map((m) => m.name ?? "");
       // "qwen3:8b" must match "qwen3:8b"; a bare configured name like "qwen3"
       // matches Ollama's implicit ":latest".
-      return names.some((n) => n === this.model || n === `${this.model}:latest`);
+      const model = await this.modelName();
+      return names.some((n) => n === model || n === `${model}:latest`);
     } catch {
       return false;
     }
@@ -62,7 +68,7 @@ export class OllamaLyricsClient implements LyricsClient {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: this.model,
+        model: await this.modelName(),
         stream: false,
         options: { temperature: 0.9 },
         messages: [

@@ -236,6 +236,28 @@ Optional **Generate Lyrics** (Ollama) honors a `language` field on `/api/lyrics`
 
 ---
 
+## What your computer can run
+
+**Settings → Engine → This computer** shows the chip, the memory, and how much of it the music engine can use. Once the engine is installed it checks the computer itself; before that you see an estimate, and it is labelled as one.
+
+It also suggests a **planning model**. That is the part of the music engine that reads your description before any sound is made.
+
+| Planning model | Download | Memory (engine's figure) | |
+|---|---|---|---|
+| Small (0.6B) | 1.4 GB | about 3 GB | The fastest |
+| Standard (1.7B) | 3.8 GB | about 8 GB | Comes with setup |
+| Large (4B) | 8.4 GB | about 12 GB | Knows the most, and is the slowest |
+
+- **Download** gets Small or Large and shows progress. You can cancel. What has arrived stays on the disk, and **Remove files** deletes it; both ask first. A download is refused when the disk has too little room, while setup is running, and when the engine says the computer has too little memory for the model.
+- **Use** selects any model that is on the computer. If it is larger than the engine suggests, Settings warns you but does not stop you. It takes over the next time the engine loads its models: after you stop and start Wavesmith, or when you make a song longer.
+- If the files of the selected model are damaged, another one is used, and Settings and the song's job say so. If Standard is missing altogether, no song is started: the engine would download several GB without showing it. Settings and the job show the line to type in Terminal. It runs `scripts/setup.sh`, which downloads what is missing.
+- Sizes come from the installed files and from Hugging Face, the memory figures from the engine's source. Whether a model was tried with Wavesmith is said next to it in Settings.
+- Demo mode only shows the chip and the memory, with an estimate.
+
+Where the numbers come from: [`docs/ENGINE_NOTES.md`](docs/ENGINE_NOTES.md), section 2a.
+
+---
+
 ## Optional: AI lyric writing (Ollama)
 
 The built-in engine planner can write lyrics in Simple mode. For richer, editable lyrics in Advanced mode:
@@ -246,7 +268,7 @@ ollama serve          # or launch the Ollama app
 ollama pull dolphin3:8b   # ~5 GB; or use a model you already have
 ```
 
-Set your model in `.env` if needed:
+If Ollama is running, **Settings → Lyrics LLM** lists its models, suggests one by memory (a rule of thumb that leaves room for the music engine and its planning model), and can download it. What you choose there is used first. Without a choice, `.env` decides:
 
 ```bash
 LYRICS_MODEL=dolphin3:8b
@@ -352,7 +374,7 @@ Start both processes with `wavesmith start`, not the engine alone. `wavesmith lo
 
 ### Banner says "Engine starting…" for a long time
 
-First run downloads and loads several GB of weights — normal once. Subsequent warm-ups are ~45 s.
+The first song loads several GB of weights — normal once. Subsequent warm-ups are ~45 s.
 
 ### Model download stalls
 
@@ -418,7 +440,7 @@ All variables are documented in [`.env.example`](.env.example). Common ones:
 | `ENGINE_URL` | `http://127.0.0.1:8001` | ACE-Step REST API |
 | `DATA_DIR` | `./data` | Library DB + audio (see layout below). A custom `DATA_DIR`, `ENGINE_DIR`, or `WAVESMITH_STATE_DIR` is deleted only when its name includes Wavesmith. Uninstall will not delete Documents, Desktop, Music, Library, .ssh, or the other standard home folders. |
 | `MOCK_ENGINE` | `0` | Set `1` for demo mode |
-| `LYRICS_MODEL` | `dolphin3:8b` | Ollama tag for Generate Lyrics |
+| `LYRICS_MODEL` | `dolphin3:8b` | Ollama tag for Generate Lyrics, unless one is chosen in Settings |
 | `XAI_API_KEY` | unset | Optional. Grok hybrid only. Prefer this or the Settings key file — never commit it |
 | `XAI_MODEL` | `grok-4` | xAI chat model for lyric planning |
 | `XAI_API_BASE` | `https://api.x.ai/v1` | OpenAI-compatible chat base URL |

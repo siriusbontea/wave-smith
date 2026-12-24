@@ -29,9 +29,9 @@ function isStale(writtenAt: number): boolean {
 
 export function readSetupStatus(dataDir: string): SetupView {
   try {
-    const file = path.join(dataDir, "setup-progress.json");
-    const view = interpretSetup(fs.readFileSync(file, "utf8"));
-    if (!view.running || !isStale(fs.statSync(file).mtimeMs)) return view;
+    const file = path.join(/*turbopackIgnore: true*/ dataDir, "setup-progress.json");
+    const view = interpretSetup(fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8"));
+    if (!view.running || !isStale(fs.statSync(/*turbopackIgnore: true*/ file).mtimeMs)) return view;
     // The same words as scripts/mark-setup-stopped.sh.
     return { running: false, phase: "stopped", percent: null, etaSeconds: null, message: "Setup stopped before it finished." };
   } catch {

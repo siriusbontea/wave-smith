@@ -11,12 +11,13 @@
  * the JSON; the last complete top-level object is the reply.
  */
 
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { recordGrokUsageFile } from "./grok-usage.ts";
+import { runProgram, startProgram } from "./start-program.ts";
 
 export const STDOUT_CAP_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -86,10 +87,10 @@ export interface GrokDoctorProbe {
 
 export function grokCandidatePaths(home: string): string[] {
   return [
-    path.join(home, ".grok", "bin", "grok"),
+    path.join(/*turbopackIgnore: true*/ home, ".grok", "bin", "grok"),
     "/opt/homebrew/bin/grok",
     "/usr/local/bin/grok",
-    path.join(home, ".local", "bin", "grok"),
+    path.join(/*turbopackIgnore: true*/ home, ".local", "bin", "grok"),
   ];
 }
 
@@ -116,7 +117,7 @@ function isExecutable(file: string): boolean {
 }
 
 function versionOf(file: string, env: Record<string, string>): string | null {
-  const result = spawnSync(file, ["--version"], {
+  const result = runProgram(file, ["--version"], {
     encoding: "utf8",
     timeout: 8_000,
     shell: false,
@@ -417,9 +418,9 @@ async function executeGrok(
     );
   }
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-grok-"));
+  const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "wavesmith-grok-"));
   fs.chmodSync(dir, 0o700);
-  const promptFile = path.join(dir, "prompt.txt");
+  const promptFile = path.join(/*turbopackIgnore: true*/ dir, "prompt.txt");
   let child: ChildProcess | null = null;
   let timedOut = false;
   let tooBig = false;
@@ -433,7 +434,7 @@ async function executeGrok(
     });
     const childEnv = minimalGrokEnv(sourceEnv);
     childEnv.HOME = input.home;
-    const proc = spawn(binary.path, argv, {
+    const proc = startProgram(binary.path, argv, {
       cwd: dir,
       env: childEnv as NodeJS.ProcessEnv,
       shell: false,

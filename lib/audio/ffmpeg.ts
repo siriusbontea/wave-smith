@@ -86,8 +86,8 @@ export function probeDurationSeconds(filePath: string, format?: "mp3" | "wav"): 
  * the caller must delete.
  */
 export async function padSilenceSeconds(inputAbs: string, padS: number): Promise<string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-extend-"));
-  const out = path.join(dir, "padded.wav");
+  const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "ws-extend-"));
+  const out = path.join(/*turbopackIgnore: true*/ dir, "padded.wav");
   const dur = Math.max(0.1, padS).toFixed(3);
   try {
     await spawnFfmpeg(["-i", inputAbs, "-af", `apad=pad_dur=${dur}`, "-c:a", "pcm_s16le", out]);

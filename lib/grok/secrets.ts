@@ -11,7 +11,7 @@ import { env } from "@/lib/env";
 export type GrokKeySource = "env" | "file" | "none";
 
 export function grokKeyFilePath(): string {
-  return path.join(env.dataDir, "xai-api-key");
+  return path.join(/*turbopackIgnore: true*/ env.dataDir, "xai-api-key");
 }
 
 export function readGrokApiKey(): { key: string | null; source: GrokKeySource } {
@@ -19,8 +19,8 @@ export function readGrokApiKey(): { key: string | null; source: GrokKeySource } 
   if (fromEnv) return { key: fromEnv, source: "env" };
   try {
     const file = grokKeyFilePath();
-    if (!fs.existsSync(file)) return { key: null, source: "none" };
-    const text = fs.readFileSync(file, "utf8").trim();
+    if (!fs.existsSync(/*turbopackIgnore: true*/ file)) return { key: null, source: "none" };
+    const text = fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8").trim();
     if (!text) return { key: null, source: "none" };
     return { key: text, source: "file" };
   } catch {

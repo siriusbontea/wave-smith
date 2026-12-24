@@ -5,12 +5,12 @@
  * DATA_DIR/audio/<songId>/stems/. When MOCK_ENGINE=1 we copy the master into
  * four placeholder WAVs so tests stay fast without the demucs binary.
  */
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
 import { PARTS_SETUP } from "@/lib/setup-hints";
+import { startProgram } from "@/cli/start-program";
 
 export { PARTS_SETUP };
 export const STEM_NAMES = ["vocals", "drums", "bass", "other"] as const;
@@ -31,13 +31,13 @@ export function resolveDemucsBin(): string | null {
 
   const home = os.homedir();
   candidates.push(
-    path.join(home, ".local/bin/demucs"),
-    path.join(home, ".local/share/uv/tools/demucs/bin/demucs"),
+    path.join(/*turbopackIgnore: true*/ home, ".local/bin/demucs"),
+    path.join(/*turbopackIgnore: true*/ home, ".local/share/uv/tools/demucs/bin/demucs"),
   );
 
   if (process.env.PATH) {
     for (const dir of process.env.PATH.split(path.delimiter)) {
-      if (dir) candidates.push(path.join(dir, "demucs"));
+      if (dir) candidates.push(path.join(/*turbopackIgnore: true*/ dir, "demucs"));
     }
   }
 
@@ -69,7 +69,7 @@ export async function separateStems(
   songId: string,
   onProgress?: (fraction: number, stage: string) => void,
 ): Promise<Record<StemName, string>> {
-  const stemsDir = path.join(env.audioDir, songId, "stems");
+  const stemsDir = path.join(/*turbopackIgnore: true*/ env.audioDir, songId, "stems");
   fs.mkdirSync(stemsDir, { recursive: true });
 
   if (env.MOCK_ENGINE) {
@@ -77,17 +77,17 @@ export async function separateStems(
     // Keep the source extension. The demo clip is MP3; a .wav name would lie.
     const ext = path.extname(inputAbs).toLowerCase() || ".mp3";
     for (const name of STEM_NAMES) {
-      const dest = path.join(stemsDir, `${name}${ext}`);
+      const dest = path.join(/*turbopackIgnore: true*/ stemsDir, `${name}${ext}`);
       fs.copyFileSync(inputAbs, dest);
     }
     onProgress?.(1, "Stems ready");
-    return Object.fromEntries(STEM_NAMES.map((n) => [n, path.join(stemsDir, `${n}${ext}`)])) as Record<
+    return Object.fromEntries(STEM_NAMES.map((n) => [n, path.join(/*turbopackIgnore: true*/ stemsDir, `${n}${ext}`)])) as Record<
       StemName,
       string
     >;
   }
 
-  const workDir = path.join(stemsDir, "_demucs_out");
+  const workDir = path.join(/*turbopackIgnore: true*/ stemsDir, "_demucs_out");
   fs.rmSync(workDir, { recursive: true, force: true });
   fs.mkdirSync(workDir, { recursive: true });
 
@@ -97,13 +97,13 @@ export async function separateStems(
   onProgress?.(0.85, "Collecting stem files...");
 
   // demucs writes: <out>/htdemucs/<basename>/<stem>.wav
-  const modelDir = path.join(workDir, "htdemucs");
-  if (!fs.existsSync(modelDir)) {
+  const modelDir = path.join(/*turbopackIgnore: true*/ workDir, "htdemucs");
+  if (!fs.existsSync(/*turbopackIgnore: true*/ modelDir)) {
     throw new Error(
       "Splitting the song did not produce any parts. Ask whoever set up Wavesmith to finish setup.",
     );
   }
-  const trackDirs = fs.readdirSync(modelDir).map((d) => path.join(modelDir, d));
+  const trackDirs = fs.readdirSync(/*turbopackIgnore: true*/ modelDir).map((d) => path.join(/*turbopackIgnore: true*/ modelDir, d));
   const trackDir = trackDirs[0];
   if (!trackDir) {
     throw new Error("Splitting the song did not produce any parts. Ask whoever set up Wavesmith to finish setup.");
@@ -111,9 +111,9 @@ export async function separateStems(
 
   const out: Partial<Record<StemName, string>> = {};
   for (const name of STEM_NAMES) {
-    const src = path.join(trackDir, `${name}.wav`);
-    if (!fs.existsSync(src)) throw new Error(`A part is missing from the split (${name}).`);
-    const dest = path.join(stemsDir, `${name}.wav`);
+    const src = path.join(/*turbopackIgnore: true*/ trackDir, `${name}.wav`);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ src)) throw new Error(`A part is missing from the split (${name}).`);
+    const dest = path.join(/*turbopackIgnore: true*/ stemsDir, `${name}.wav`);
     fs.copyFileSync(src, dest);
     out[name] = dest;
   }
@@ -130,7 +130,7 @@ function resolveDemucsPython(bin: string): string {
   } catch {
     /* use bin as-is */
   }
-  return path.join(path.dirname(resolved), "python3.12");
+  return path.join(/*turbopackIgnore: true*/ path.dirname(resolved), "python3.12");
 }
 
 /** torchaudio 2.8 needs the soundfile backend to read/write WAV on macOS. */
@@ -141,7 +141,7 @@ function assertDemucsAudioIo(): Promise<void> {
   }
   const py = resolveDemucsPython(bin);
   return new Promise((resolve, reject) => {
-    const proc = spawn(
+    const proc = startProgram(
       py,
       [
         "-c",
@@ -174,7 +174,7 @@ function runDemucs(inputAbs: string, outDir: string): Promise<void> {
     return Promise.reject(new Error(`demucs not available — ${DEMUCS_INSTALL_HINT}`));
   }
   return new Promise((resolve, reject) => {
-    const proc = spawn(bin, ["-n", "htdemucs", "-o", outDir, inputAbs], {
+    const proc = startProgram(bin, ["-n", "htdemucs", "-o", outDir, inputAbs], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stderr = "";

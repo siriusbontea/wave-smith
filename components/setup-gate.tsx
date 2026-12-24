@@ -105,6 +105,17 @@ function SetupScreen({ status }: { status: SetupView }) {
           </Link>
         </p>
       ) : null}
+      {settings?.client === "mac" ? (
+        <p className="text-sm text-muted-foreground">
+          <Link
+            href="/settings#this-computer"
+            className="text-foreground underline underline-offset-2"
+            data-testid="setup-this-computer"
+          >
+            See what this computer can run
+          </Link>
+        </p>
+      ) : null}
     </main>
   );
 }

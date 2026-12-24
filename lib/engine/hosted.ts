@@ -269,7 +269,7 @@ export abstract class HostedEngine implements EngineClient {
   private readonly holdDir: string;
 
   constructor(protected readonly id: HostedEngineId) {
-    this.holdDir = path.join(env.dataDir, "tmp", `hosted-${id}`);
+    this.holdDir = path.join(/*turbopackIgnore: true*/ env.dataDir, "tmp", `hosted-${id}`);
     // Left behind by a crash. No job can still be waiting for them.
     fs.rmSync(this.holdDir, { recursive: true, force: true });
   }
@@ -377,7 +377,7 @@ export abstract class HostedEngine implements EngineClient {
     const kind = audioKind(bytes);
     if (!kind) throw new HostedEngineError("not-audio");
     const file = `${name}.${kind}`;
-    const abs = path.join(this.holdDir, file);
+    const abs = path.join(/*turbopackIgnore: true*/ this.holdDir, file);
     try {
       await fs.promises.mkdir(this.holdDir, { recursive: true });
       await fs.promises.writeFile(abs, bytes);
@@ -412,7 +412,7 @@ export abstract class HostedEngine implements EngineClient {
   async downloadAudio(fileUrl: string, destPath: string): Promise<void> {
     const name = fileUrl.startsWith(FILE_PREFIX) ? fileUrl.slice(FILE_PREFIX.length) : "";
     if (!/^[\w-]+\.(?:mp3|wav)$/.test(name)) throw new Error("Unknown audio file.");
-    await fs.promises.copyFile(path.join(this.holdDir, name), destPath);
+    await fs.promises.copyFile(path.join(/*turbopackIgnore: true*/ this.holdDir, name), destPath);
   }
 
   stop(taskId: string): void {
@@ -436,7 +436,7 @@ export abstract class HostedEngine implements EngineClient {
   private deleteFiles(taskId: string): void {
     try {
       for (const file of fs.readdirSync(this.holdDir)) {
-        if (file.startsWith(taskId)) fs.rmSync(path.join(this.holdDir, file), { force: true });
+        if (file.startsWith(taskId)) fs.rmSync(path.join(/*turbopackIgnore: true*/ this.holdDir, file), { force: true });
       }
     } catch {
       // No folder yet: nothing was held.

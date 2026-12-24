@@ -13,7 +13,7 @@
  *  - Failures normally carry NO error text — we synthesize a message and attach
  *    the last progress_text as a hint.
  *  - /v1/init MUST pass init_llm + lm_model_path or a later lazy init silently
- *    loads the 0.6B LM instead of the pinned 1.7B.
+ *    loads the 0.6B LM. Which model that is: lib/engine/planning-model.ts.
  *  - /format_input: 503 ⇒ LM disabled; envelope code 500 ⇒ LM generation failed.
  */
 import fs from "node:fs";
@@ -61,8 +61,32 @@ interface ResultElement {
   };
 }
 
+/** The planning models an engine sees in its own folder (GET /v1/models), or null without an answer. */
+export async function listEnginePlanningModels(
+  baseUrl = env.ENGINE_URL,
+): Promise<{ names: string[]; loaded: string | null } | null> {
+  assertLoopbackBaseUrl(baseUrl, "ENGINE_URL");
+  try {
+    const res = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(3000), cache: "no-store" });
+    if (!res.ok) return null;
+    const { data } = (await res.json()) as { data?: { lm_models?: unknown; loaded_lm_model?: unknown } };
+    const isName = (value: unknown): value is string => typeof value === "string" && /^[\w.-]{1,100}$/.test(value);
+    const listed: unknown[] = Array.isArray(data?.lm_models) ? data.lm_models.slice(0, 100) : [];
+    return {
+      names: listed.map((m) => (m as { name?: unknown } | null)?.name).filter(isName),
+      loaded: isName(data?.loaded_lm_model) ? data.loaded_lm_model : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export class AceStepClient implements EngineClient {
-  constructor(private readonly baseUrl: string = env.ENGINE_URL) {
+  constructor(
+    private readonly baseUrl: string = env.ENGINE_URL,
+    /** The planning model to load, asked before each load: Settings can change it. */
+    private readonly planningModel: () => string | Promise<string> = () => env.ENGINE_INIT_LM_MODEL,
+  ) {
     assertLoopbackBaseUrl(this.baseUrl, "ENGINE_URL");
   }
 
@@ -139,7 +163,7 @@ export class AceStepClient implements EngineClient {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         init_llm: true,
-        lm_model_path: env.ENGINE_INIT_LM_MODEL,
+        lm_model_path: await this.planningModel(),
       }),
       timeoutMs: 900_000,
     });
@@ -158,7 +182,7 @@ export class AceStepClient implements EngineClient {
         model,
         slot: 1,
         init_llm: true,
-        lm_model_path: env.ENGINE_INIT_LM_MODEL,
+        lm_model_path: await this.planningModel(),
       }),
       timeoutMs: 900_000,
     });
@@ -469,7 +493,29 @@ export class AceStepClient implements EngineClient {
     }
   }
 
+  /**
+   * /format_input on a cold engine loads the launcher's default planning model.
+   * When another one is to be used, load that first (ENGINE_NOTES §2a).
+   */
+  private async loadChosenPlanningModel(): Promise<void> {
+    let model: string | null = null;
+    let reason: unknown;
+    try {
+      model = await this.planningModel();
+    } catch (err) {
+      reason = err;
+    }
+    if (model === env.ENGINE_INIT_LM_MODEL) return;
+    const health = await this.health();
+    if (health.state === "offline" || health.llmInitialized) return;
+    if (model === null) throw reason;
+    // It did not answer in time, so it may be about to load the default.
+    if (health.loadedModel === null) throw new EngineLmUnavailableError();
+    await this.warmUp();
+  }
+
   async enhance(req: EnhanceRequest): Promise<EnhanceResult> {
+    await this.loadChosenPlanningModel();
     const paramObj: Record<string, unknown> = {};
     if (req.durationS !== undefined) paramObj.duration = req.durationS;
     if (req.bpm !== undefined) paramObj.bpm = req.bpm;

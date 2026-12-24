@@ -56,6 +56,12 @@ function shortfall(job: JobView): string | null {
   return result.message ?? null;
 }
 
+/** Something to know about a job that went well. */
+function noteOf(job: JobView): string | null {
+  const { result } = job;
+  return job.status === "succeeded" && result && "songIds" in result ? (result.note ?? null) : null;
+}
+
 export function QueueStrip() {
   const { data: jobs } = useQuery({
     queryKey: ["jobs"],
@@ -102,7 +108,7 @@ export function QueueStrip() {
           const title = job.editKind ? `Saved a new ${noun}` : `Forged ${count} ${noun}`;
           const show = missing ? toast.warning : toast.success;
           show(missing ? "Only some songs were made" : title, {
-            description: missing ?? undefined,
+            description: missing ?? noteOf(job) ?? undefined,
             action: {
               label: "Open",
               onClick: () => {
@@ -203,6 +209,7 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
           </Link>
         </span>
       )}
+      {noteOf(job) ? <p className="mt-1 text-muted-foreground">{noteOf(job)}</p> : null}
       {job.status === "succeeded" && job.type === "stems" && (
         <span>Parts are ready — open the song to listen.</span>
       )}

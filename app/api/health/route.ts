@@ -68,8 +68,14 @@ export async function GET(req?: Request) {
     lyricsCache = { available, at: Date.now() };
   }
 
+  let lyricsModel = env.LYRICS_MODEL;
   let phoneOn = false;
   if (dbOk) {
+    try {
+      lyricsModel = (await import("@/lib/lyrics/writer-model")).writerModel();
+    } catch {
+      // Keep the default name.
+    }
     try {
       const phone = await import("@/lib/phone/store");
       phoneOn = phone.phoneAccessEnabled();
@@ -100,7 +106,7 @@ export async function GET(req?: Request) {
     mockEngine: env.MOCK_ENGINE,
     engine,
     musicEngine,
-    lyrics: { available: lyricsCache.available, model: env.LYRICS_MODEL },
+    lyrics: { available: lyricsCache.available, model: lyricsModel },
     connection: {
       mode,
       lyricsPolicy,

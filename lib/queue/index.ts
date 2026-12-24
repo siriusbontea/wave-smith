@@ -66,6 +66,7 @@ import {
   TURBO_DIT_MODEL,
   baseModelOnDisk,
 } from "@/lib/engine/base-model";
+import { planningLoad } from "@/lib/engine/planning-model";
 import { NO_HOSTED_FORGE_DURING_SETUP } from "@/lib/setup/progress";
 import { readSetupStatus } from "@/lib/setup/status";
 import { timingsToLrc } from "@/lib/lyrics/timings";
@@ -379,26 +380,31 @@ export class Queue {
 
     const extending = editing?.kind === "extend";
     // Extend swaps slot 1 to base (one DiT resident). A prior warmUp would
-    // load turbo only to unload it. useDitModel also pins the 1.7B LM.
+    // load turbo only to unload it. useDitModel also names the planning model.
     let restoreTurbo = false;
+    // Set when this job makes the engine load models and the wanted one is not whole.
+    let note: string | null = null;
+    const loadNote = async () => (env.MOCK_ENGINE ? null : (await planningLoad()).note);
     let paddedPath: string | null = null;
     if (extending) {
       if (!env.MOCK_ENGINE && !baseModelOnDisk()) {
         throw new Error(BASE_MODEL_MISSING);
       }
       this.stages.set(jobId, "Loading the base model for Extend. Turbo is unloaded so both are not in memory.");
+      note = await loadNote();
       await engine.useDitModel(BASE_DIT_MODEL);
       restoreTurbo = true;
     } else if (!hosted && (!health.modelsInitialized || !health.llmInitialized)) {
       // Warm up when EITHER component is missing: skipping warmUp while only the
       // LM is unloaded would let the engine lazy-load the small 0.6B model
       // instead of the pinned 1.7B (the silent-downgrade trap, ENGINE_NOTES §2).
-      this.stages.set(jobId, "Warming up the engine (first run takes a minute)...");
+      note = await loadNote();
+      this.stages.set(jobId, `Warming up the engine (first run takes a minute)... ${note ?? ""}`.trim());
       await engine.warmUp();
     }
 
     try {
-      await this.runGenerateBody(jobId, engine, hosted, payload, editing, extending, (filePath) => {
+      await this.runGenerateBody(jobId, engine, hosted, payload, editing, extending, note, (filePath) => {
         paddedPath = filePath;
       });
     } finally {
@@ -421,6 +427,7 @@ export class Queue {
     payload: GenerateJobPayload,
     editing: GenerateJobPayload["edit"],
     extending: boolean,
+    note: string | null,
     rememberPad: (path: string) => void,
   ): Promise<void> {
     let parentTitle: string | null = null;
@@ -496,7 +503,7 @@ export class Queue {
         if (this.stopAsked.has(jobId)) engine.stop?.(taskId);
         await this.collectHosted(jobId, taskId, { engine, hosted, payload, forge, variations });
       } else {
-        await this.collect(jobId, taskId, { engine, payload, forge, seeds, variations, parentTitle });
+        await this.collect(jobId, taskId, { engine, payload, forge, seeds, variations, parentTitle, note });
       }
     } finally {
       this.hostedTask = null;
@@ -516,9 +523,10 @@ export class Queue {
       seeds: number[];
       variations: number;
       parentTitle: string | null;
+      note: string | null;
     },
   ): Promise<void> {
-    const { engine, payload, forge, seeds, variations, parentTitle } = context;
+    const { engine, payload, forge, seeds, variations, parentTitle, note } = context;
     const editing = payload.edit;
 
     // 3. Poll to terminal state, persisting progress for the queue-strip UI.
@@ -568,8 +576,8 @@ export class Queue {
     try {
       for (const take of status.takes) {
         const songId = crypto.randomUUID();
-        const relPath = path.join(songId, `take.${take.fileExt}`);
-        const absPath = path.join(env.audioDir, relPath);
+        const relPath = path.join(/*turbopackIgnore: true*/ songId, `take.${take.fileExt}`);
+        const absPath = path.join(/*turbopackIgnore: true*/ env.audioDir, relPath);
         fs.mkdirSync(path.dirname(absPath), { recursive: true });
         createdDirs.push(path.dirname(absPath)); // track BEFORE download: a failed take's dir is litter too
         await engine.downloadAudio(take.fileUrl, absPath);
@@ -657,6 +665,7 @@ export class Queue {
           ...(editing
             ? { parentSongId: editing.parentSongId, editKind: editing.kind }
             : {}),
+          ...(note ? { note } : {}),
         }),
         songId: songIds[0] ?? null,
         finishedAt: Date.now(),
@@ -725,8 +734,8 @@ export class Queue {
     forge: PreparedGenerateJob,
   ): Promise<void> {
     const songId = crypto.randomUUID();
-    const relPath = path.join(songId, `take.${take.fileExt}`);
-    const absPath = path.join(env.audioDir, relPath);
+    const relPath = path.join(/*turbopackIgnore: true*/ songId, `take.${take.fileExt}`);
+    const absPath = path.join(/*turbopackIgnore: true*/ env.audioDir, relPath);
     const title = deriveTitle(forge.prompt, saved.songIds.length, saved.requested);
     const tags = JSON.stringify(deriveTags(forge.prompt));
     const songIds = [...saved.songIds, songId];
@@ -866,12 +875,12 @@ export class Queue {
       if (!stem) {
         throw new Error(`Stem "${payload.source}" not ready — generate stems first, or transcribe from master.`);
       }
-      inputAbs = path.resolve(env.audioDir, stem.path);
-      if (!inputAbs.startsWith(env.audioDir + path.sep) || !fs.existsSync(inputAbs)) {
+      inputAbs = path.resolve(/*turbopackIgnore: true*/ env.audioDir, stem.path);
+      if (!inputAbs.startsWith(env.audioDir + path.sep) || !fs.existsSync(/*turbopackIgnore: true*/ inputAbs)) {
         throw new Error(`Stem audio missing on disk for "${payload.source}".`);
       }
     }
-    if (!inputAbs || !fs.existsSync(inputAbs)) {
+    if (!inputAbs || !fs.existsSync(/*turbopackIgnore: true*/ inputAbs)) {
       throw new Error("Source audio missing on disk — cannot transcribe to MIDI.");
     }
 
@@ -919,7 +928,7 @@ export class Queue {
       throw new Error("Add lyrics before timing them. Instrumentals have nothing to align.");
     }
     const vocals = listStemsForSong(payload.songId).find((stem) => stem.stemName === "vocals");
-    const audioAbs = vocals ? path.resolve(env.audioDir, vocals.path) : songAudioAbsPath(song);
+    const audioAbs = vocals ? path.resolve(/*turbopackIgnore: true*/ env.audioDir, vocals.path) : songAudioAbsPath(song);
     if (!audioAbs || !fs.existsSync(audioAbs)) {
       throw new Error("Audio is missing on disk — can't time the lyrics.");
     }

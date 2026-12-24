@@ -31,7 +31,7 @@ export function ensureGatewaySecret(): string {
   const file = secretPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
-    const [pidText, secret] = fs.readFileSync(file, "utf8").split("\n");
+    const [pidText, secret] = fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8").split("\n");
     const pid = Number(pidText);
     if (secret && secret.length >= 32 && (pid === process.pid || pidAlive(pid))) {
       process.env.WAVESMITH_GATEWAY_SECRET = secret;

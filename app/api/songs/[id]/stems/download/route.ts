@@ -37,7 +37,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     );
   }
 
-  const zipPath = path.join(env.audioDir, id, "stems.zip");
+  const zipPath = path.join(/*turbopackIgnore: true*/ env.audioDir, id, "stems.zip");
   try {
     await createStemsZip(entries, zipPath);
   } catch (err) {
@@ -47,8 +47,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     );
   }
 
-  const stat = fs.statSync(zipPath);
-  const stream = fs.createReadStream(zipPath);
+  const stat = fs.statSync(/*turbopackIgnore: true*/ zipPath);
+  const stream = fs.createReadStream(/*turbopackIgnore: true*/ zipPath);
   return new Response(Readable.toWeb(stream) as ReadableStream, {
     status: 200,
     headers: {
