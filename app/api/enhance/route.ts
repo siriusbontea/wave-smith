@@ -61,7 +61,7 @@ export async function POST(req: Request) {
     }
     if (err instanceof EngineOfflineError) {
       return NextResponse.json(
-        { error: "Engine offline — start it with scripts/dev.sh." },
+        { error: "The music engine is not running. On the computer, type wavesmith stop, then wavesmith start." },
         { status: 503 },
       );
     }

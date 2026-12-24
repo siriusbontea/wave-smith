@@ -25,7 +25,7 @@ Screenshots in this README are from demo mode. Playback is the bundled sample cl
 - **MIDI** — approximate audio→MIDI transcription (Basic Pitch) from full mix or individual stems
 - **Settings** — engine health, storage stats, light or dark, eight looks with adjustable colors, local-only, optional Grok, or another lyrics service with your own key, unrestricted lyrics, an optional hosted music engine (experimental), optional test generation
 
-Optional **Generate Lyrics** uses a local [Ollama](https://ollama.com) model. If Ollama is not installed, that button hides and everything else still works.
+Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest titles** (a song's page) use a local [Ollama](https://ollama.com) model. If Ollama is not installed, those buttons hide and everything else still works. What you enter on Create is kept in that browser. **Start over** clears it, and you can undo that until you forge again.
 
 ---
 
@@ -288,7 +288,7 @@ Grok helps with words only and does not change where the song is made. Grok is o
    - paste it into Settings, which writes `data/xai-api-key` (mode `0600`, under the gitignored data directory)
 3. Optional: `XAI_MODEL` (default `grok-4`) and `XAI_API_BASE` (default `https://api.x.ai/v1`)
 
-**Write with Grok** asks xAI’s OpenAI-compatible chat endpoint for lyrics in the language you picked, plus a suggested structure, tempo, key, and style tags. Forge still uses the music engine selected in Settings.
+**Write with Grok** asks xAI’s OpenAI-compatible chat endpoint for lyrics in the language you picked, plus a suggested structure, tempo, key, and style tags. **Improve description** and **Suggest titles** ask it too: the first sends your description, the second that song's description and lyrics. Forge still uses the music engine selected in Settings.
 
 If you are offline, the key is missing, the API errors, or Grok refuses, Wavesmith says so in plain language and uses the local lyrics writer when Ollama is running. Otherwise you write the lyrics yourself.
 
@@ -306,7 +306,7 @@ Prompts are sent to xAI. If the CLI is missing or signed out, Wavesmith says so 
 
 Settings → Connection → **Another service (your own key)** writes lyrics with **OpenAI**, **Google Gemini**, **OpenRouter**, or a **custom address** that speaks the OpenAI chat format, such as a model server on this computer. Choose a service, check the model name, paste your key, and Create shows **Write with OpenAI** (or whichever you chose). You pay that company directly.
 
-Your description, style, language and the Explicit choice are sent to that service. It applies its own content rules and may refuse; Wavesmith adds no filter of its own. If it refuses or fails, Wavesmith says so and uses the local lyrics writer when Ollama is running. It never tries a second paid service. **Unrestricted lyrics** keeps these services off too.
+Your description, style, language and the Explicit choice are sent to that service. **Suggest titles** also sends that song's lyrics. It applies its own content rules and may refuse; Wavesmith adds no filter of its own. If it refuses or fails, Wavesmith says so and uses the local lyrics writer when Ollama is running. It never tries a second paid service. **Unrestricted lyrics** keeps these services off too.
 
 These presets were not run against a live account. Their addresses and model names were checked on the providers' own pages on 2026-12-24. What is sent where, where keys are kept, and which addresses are allowed: [docs/PROVIDERS.md](docs/PROVIDERS.md).
 

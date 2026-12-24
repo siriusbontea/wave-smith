@@ -95,7 +95,7 @@ function SubscriptionStatus({
       <p data-testid="grok-usage">
         Grok subscription usage today: {today?.requests ?? 0} requests, {today?.totalTokens ?? 0} tokens,{" "}
         {money(today?.costUsd ?? 0)}. This session: {session?.requests ?? 0} requests,{" "}
-        {session?.totalTokens ?? 0} tokens, {money(session?.costUsd ?? 0)}. Includes lyrics calls and a
+        {session?.totalTokens ?? 0} tokens, {money(session?.costUsd ?? 0)}. Includes every writing request and a
         successful doctor --deep probe.
       </p>
     </div>
@@ -269,8 +269,8 @@ export function SettingsView() {
       <section className="rounded-xl border bg-card p-4" data-testid="connection-settings">
         <h2 className="font-medium">Connection</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          This is about writing lyrics. Local only is the default and works with no network and no key. Grok hybrid can draft
-          lyrics and a tempo, key, and structure, and so can another service with your own key. These
+          This is about writing: lyrics, a fuller description, and title ideas. Local only is the default and works with
+          no network and no key. Grok hybrid can draft lyrics and a tempo, key, and structure, and so can another service with your own key. These
           only write words. Music engine, above, decides where the song is made.
         </p>
         {onPhone ? (

@@ -9,7 +9,8 @@
  * to a second paid service. Unrestricted mode calls none of them.
  * This route does not filter lyric text on the local path.
  *
- * Calls are serialized: the local LLM and the engine LM share the machine.
+ * Calls are serialized, together with /api/assist (lib/lyrics/line.ts): the
+ * local LLM and the engine LM share the machine.
  * When the page that asked is closed, a call still in line is skipped and a
  * hosted one that is running is stopped, so nobody pays for a lost answer.
  */
@@ -20,17 +21,17 @@ import {
   grokAllowed,
   serviceAllowed,
   subscriptionAllowed,
-  getConnectionMode,
-  getLyricsPolicy,
 } from "@/lib/grok/mode";
 import { friendlyGrokError } from "@/lib/grok/plan";
 import { readGrokApiKey } from "@/lib/grok/secrets";
 import { friendlySubscriptionError, planWithGrokSubscription } from "@/lib/grok/subscription";
 import { getLyricsClient } from "@/lib/lyrics";
+import { keptOut } from "@/lib/lyrics/ask";
+import { AbandonedError, inWritingLine, stopIfAbandoned } from "@/lib/lyrics/line";
 import type { LyricsBrief } from "@/lib/lyrics/types";
 import { LYRIC_SERVICES } from "@/lib/providers/catalog";
 import { explainServiceError, planWithService } from "@/lib/providers/client";
-import { resolveService, summarizeService } from "@/lib/providers/service";
+import { resolveService } from "@/lib/providers/service";
 
 export const dynamic = "force-dynamic";
 
@@ -43,20 +44,6 @@ const LyricsSchema = z
     language: z.string().max(30).optional(),
   })
   .strict();
-
-/** Nobody is waiting for the lyrics any more. */
-class AbandonedError extends Error {
-  constructor() {
-    super("This request was cancelled.");
-    this.name = "AbandonedError";
-  }
-}
-
-function stopIfAbandoned(signal: AbortSignal): void {
-  if (signal.aborted) throw new AbandonedError();
-}
-
-let chain: Promise<unknown> = Promise.resolve();
 
 export async function POST(req: Request) {
   let body: unknown;
@@ -74,10 +61,8 @@ export async function POST(req: Request) {
   }
 
   const brief: LyricsBrief = parsed.data;
-  const run = chain.then(() => writeLyrics(brief, req.signal));
-  chain = run.catch(() => undefined);
   try {
-    return NextResponse.json(await run);
+    return NextResponse.json(await inWritingLine(() => writeLyrics(brief, req.signal)));
   } catch (err) {
     if (err instanceof AbandonedError) return NextResponse.json({ error: err.message }, { status: 499 });
     const message = err instanceof Error ? err.message : "Lyric generation failed";
@@ -124,9 +109,7 @@ async function writeWithService(brief: LyricsBrief, signal: AbortSignal) {
 async function writeLyrics(brief: LyricsBrief, signal: AbortSignal) {
   stopIfAbandoned(signal);
   const local = getLyricsClient();
-  const mode = getConnectionMode();
-  const unrestrictedSkip = mode !== "local" && getLyricsPolicy() === "unrestricted";
-  const skipped = mode === "service" ? (summarizeService().name ?? "the other service") : "Grok";
+  const skipped = keptOut();
 
   if (serviceAllowed()) return writeWithService(brief, signal);
 
@@ -194,7 +177,7 @@ async function writeLyrics(brief: LyricsBrief, signal: AbortSignal) {
   }
 
   if (!(await local.available())) {
-    if (unrestrictedSkip) {
+    if (skipped) {
       throw new Error(
         `Unrestricted lyrics keeps ${skipped} off, and the local lyrics writer isn't running. Write the words yourself, or turn unrestricted off.`,
       );
@@ -206,7 +189,7 @@ async function writeLyrics(brief: LyricsBrief, signal: AbortSignal) {
   return {
     lyrics,
     source: "local" as const,
-    notice: unrestrictedSkip
+    notice: skipped
       ? `Unrestricted lyrics stays on this machine — ${skipped} is not used.`
       : null,
     plan: null,

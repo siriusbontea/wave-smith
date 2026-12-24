@@ -1,6 +1,6 @@
 /**
  * components/library/song-view.tsx — full song view (spec §9.3).
- * Waveform, metadata editor, plain lyrics, downloads, stems, delete.
+ * Waveform, metadata editor, title ideas, plain lyrics, downloads, stems, delete.
  */
 "use client";
 
@@ -11,7 +11,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CoverArt } from "@/components/cover-art";
+import { InfoTip } from "@/components/info-tip";
 import { SectionEditor } from "@/components/library/section-editor";
+import { TitleIdeas } from "@/components/library/title-ideas";
 import { Waveform } from "@/components/waveform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +38,7 @@ import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
 import { hostedEngineOfSong } from "@/lib/engine/hosted-catalog";
 import { formatDate, formatTime } from "@/lib/format";
+import { TIME_SIGNATURES } from "@/lib/music";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const MIDI_SOURCES = ["master", "vocals", "drums", "bass", "other"] as const;
@@ -286,7 +289,7 @@ export function SongView({ id }: { id: string }) {
             {song.keyScale ? ` · ${song.keyScale}` : ""}
             {madeBy ? ` · made by ${madeBy}` : ""}
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button
               data-testid="song-play"
               onClick={() => (isCurrent ? toggle() : load({
@@ -318,6 +321,9 @@ export function SongView({ id }: { id: string }) {
                     <Download className="size-4" /> Download MP3
                   </a>
                 </Button>
+                <InfoTip about="WAV and MP3">
+                  WAV keeps the full quality, for editing or mixing. MP3 is a smaller file, for sharing.
+                </InfoTip>
               </>
             )}
           </div>
@@ -358,10 +364,11 @@ export function SongView({ id }: { id: string }) {
 
       <section className="grid gap-4 rounded-xl border bg-card p-4">
         <h2 className="font-medium">Metadata</h2>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid items-start gap-3 sm:grid-cols-2">
           <div className="grid gap-1.5">
             <Label htmlFor="title">Title</Label>
             <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <TitleIdeas key={song.id} title={title} prompt={song.prompt} lyrics={lyrics} onPick={setTitle} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="bpm">BPM</Label>
@@ -377,8 +384,8 @@ export function SongView({ id }: { id: string }) {
               <SelectTrigger id="time"><SelectValue placeholder="—" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">—</SelectItem>
-                {(["2", "3", "4", "6"] as const).map((t) => (
-                  <SelectItem key={t} value={t}>{t}/4</SelectItem>
+                {TIME_SIGNATURES.map((t) => (
+                  <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

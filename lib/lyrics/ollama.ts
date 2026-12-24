@@ -13,6 +13,7 @@
  */
 import { env } from "@/lib/env";
 import { assertLoopbackBaseUrl } from "@/lib/phone/loopback";
+import type { ChatMessage } from "@/lib/grok/plan";
 import type { LyricsBrief, LyricsClient } from "./types";
 
 const SYSTEM_PROMPT = `You are a professional songwriter. You write song lyrics on request.
@@ -64,6 +65,16 @@ export class OllamaLyricsClient implements LyricsClient {
       );
     }
 
+    const raw = await this.write([
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: parts.join("\n") },
+    ]);
+    return cleanLyricsOutput(raw);
+  }
+
+  async write(messages: ChatMessage[], abandoned?: AbortSignal): Promise<string> {
+    // Local LLMs can be slow to first token on cold start.
+    const timeout = AbortSignal.timeout(180_000);
     const res = await fetch(`${this.baseUrl}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -71,20 +82,15 @@ export class OllamaLyricsClient implements LyricsClient {
         model: await this.modelName(),
         stream: false,
         options: { temperature: 0.9 },
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: parts.join("\n") },
-        ],
+        messages,
       }),
-      // Local LLMs can be slow to first token on cold start.
-      signal: AbortSignal.timeout(180_000),
+      signal: abandoned ? AbortSignal.any([timeout, abandoned]) : timeout,
     });
     if (!res.ok) {
       throw new Error(`Ollama error: HTTP ${res.status}`);
     }
     const body = (await res.json()) as { message?: { content?: string } };
-    const raw = body.message?.content ?? "";
-    return cleanLyricsOutput(raw);
+    return body.message?.content ?? "";
   }
 }
 

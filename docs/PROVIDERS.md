@@ -21,7 +21,14 @@ You can change the model name in Settings. You pay the company directly, at the 
 
 ## What is sent
 
-Each time you choose **Write with …**, one request goes to the service you chose. It holds your song description, style tags, language, whether you asked for explicit lyrics, the model name, and Wavesmith's songwriting instructions. Lyrics you typed in the description go with it. The lyrics box, your audio and your library are not sent.
+Each time you choose **Write with …**, one request goes to the service you chose. It holds your song description, style tags, language, whether you asked for explicit lyrics, the model name, and Wavesmith's songwriting instructions. Lyrics you typed in the description go with it. The lyrics box is not sent.
+
+Two smaller buttons ask the same service, also with one request each time:
+
+- **Improve description** on Create sends the description (the first 2,000 characters) and whether the song is instrumental.
+- **Suggest titles** on a song's page sends that song's description (the first 2,000 characters) and the lyrics in its lyrics box (the first 10,000).
+
+Your audio, and the rest of your library, are never sent. The draft on Create is kept in your browser only.
 
 With a custom address on this computer, Wavesmith sends the request nowhere else. What that server does with it is up to that server.
 
@@ -33,7 +40,7 @@ Each service applies its own rules and may refuse a request. Google's policy pro
 
 ## When it fails
 
-Wavesmith says what happened (no answer, a rejected key, no credit, a limit, a refusal, too slow) and uses the local lyrics writer when Ollama is running. If it is not, you write the words yourself. It says "declined" only when that is certain: the service marked the answer as refused, or the whole answer is a short standard refusal. Otherwise it says the answer had no lyrics it can use. Wavesmith does not retry, and it never tries a second paid service. If you close or reload the page, or leave Create, a request still waiting in line is not sent and a running one is stopped. The service may still charge for a request it had already received. The same goes for a page closed on a paired phone.
+Wavesmith says what happened (no answer, a rejected key, no credit, a limit, a refusal, too slow) and uses the local lyrics writer when Ollama is running. If it is not, you write the words yourself. It says "declined" only when that is certain: the service marked the answer as refused, or the whole answer is a short standard refusal. Otherwise it says the answer had no lyrics it can use. The same rules hold for **Improve description** and **Suggest titles**: an answer without the JSON object that was asked for is not used and not shown. Wavesmith does not retry, and it never tries a second paid service. If you close or reload the page, or leave Create, a request still waiting in line is not sent and a running one is stopped. The service may still charge for a request it had already received. The same goes for a page closed on a paired phone.
 
 Wavesmith does not show the service's own error text, because some services repeat part of the key in it.
 

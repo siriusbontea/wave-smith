@@ -20,6 +20,7 @@ import type { ConnectionMode } from "@/lib/grok/mode";
 import { getLyricsClient } from "@/lib/lyrics";
 import type { ServiceSummary } from "@/lib/providers/service";
 import { env } from "@/lib/env";
+import { engineInstalled } from "@/lib/engine/paths";
 import { BASE_DIT_MODEL, BASE_MODEL_SETUP, baseModelOnDisk } from "@/lib/engine/base-model";
 
 export const dynamic = "force-dynamic"; // health must never be statically cached
@@ -104,7 +105,8 @@ export async function GET(req?: Request) {
     version: "0.1.0",
     db: dbOk ? "ok" : "error",
     mockEngine: env.MOCK_ENGINE,
-    engine,
+    // Demo mode has nothing to install.
+    engine: { ...engine, installed: env.MOCK_ENGINE || engineInstalled() },
     musicEngine,
     lyrics: { available: lyricsCache.available, model: lyricsModel },
     connection: {

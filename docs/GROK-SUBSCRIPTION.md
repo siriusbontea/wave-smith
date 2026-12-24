@@ -8,7 +8,7 @@ This is a third connection mode. **Local only** stays the default. **Grok hybrid
 
 Settings → Connection → **Grok subscription (via Grok Build)**, or set `WAVESMITH_CONNECTION_MODE=grok-subscription` in `.env`. When that variable is set, it overrides the menu.
 
-**Write with Grok** asks the CLI for lyrics, a structure, a tempo, a key, and style tags. Forge still uses the music engine selected in Settings.
+**Write with Grok** asks the CLI for lyrics, a structure, a tempo, a key, and style tags. **Improve description** on Create and **Suggest titles** on a song's page ask it too, one run each time. Forge still uses the music engine selected in Settings.
 
 Each call runs the real `grok` binary (not a shell function) with tools turned off, one turn, no web search, no plan mode, and no subagents. The prompt is a file in a fresh temporary directory that is deleted afterwards (`--prompt-file` on grok 1.0.77). The environment passed to the CLI is `PATH`, `HOME`, and `LANG`. `XAI_API_KEY` is not passed through.
 
@@ -30,13 +30,13 @@ Wavesmith looks for the binary at `GROK_BIN` if you set it, then `~/.grok/bin/gr
 
 ## Usage pool
 
-Calls count against the same weekly pool as Grok and Grok Build. The CLI adds a large prompt of its own before your lyrics request (on the order of 13–15k input tokens, about $0.03 of metered equivalent on a measured `grok 1.0.77`). Settings shows requests, tokens, and `total_cost_usd` for today and for this Wavesmith session. Those numbers stay on this computer. They include lyrics calls and a successful `doctor --deep` probe. Writes are serialized so two overlapping calls both count.
+Calls count against the same weekly pool as Grok and Grok Build. The CLI adds a large prompt of its own before your lyrics request (on the order of 13–15k input tokens, about $0.03 of metered equivalent on a measured `grok 1.0.77`). Settings shows requests, tokens, and `total_cost_usd` for today and for this Wavesmith session. Those numbers stay on this computer. They include every writing request and a successful `doctor --deep` probe. Writes are serialized so two overlapping calls both count.
 
 Optional: `GROK_BUILD_MODEL` (omit it to let the CLI pick its default, which is `grok-4.7` on `grok 1.0.77`), `GROK_BUILD_TIMEOUT_MS` (default 120000), and `GROK_BUILD_CONCURRENCY` (1 or 2, default 1).
 
 ## Privacy
 
-The prompt and the songwriter instructions are sent to xAI through the official CLI, as your own client. xAI documents this headless mode for integrations. You still have to follow xAI's terms. Audio generation does not go to xAI.
+The prompt and the songwriter instructions are sent to xAI through the official CLI, as your own client. **Improve description** sends the description. **Suggest titles** sends that song's description and lyrics. xAI documents this headless mode for integrations. You still have to follow xAI's terms. Audio generation does not go to xAI.
 
 **Unrestricted lyrics** keeps this path off, the same way it keeps the API-key hybrid off. A hosted model may refuse. The local writer and the engine still receive your text unchanged.
 

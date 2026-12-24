@@ -34,3 +34,37 @@ export async function clearFinishedJobs(page: Page) {
   await page.getByRole("button", { name: "Clear finished" }).click();
   await expect(page.getByTestId("queue-strip")).toHaveCount(0);
 }
+
+/**
+ * Serves a song that is not in the library, so no finished job is left in the
+ * queue the other specs read. Saving it answers with the same song. Returns its id.
+ */
+export async function madeUpSong(page: Page, title: string, more: Record<string, unknown> = {}): Promise<string> {
+  const id = "made-up-song";
+  const song = {
+    id,
+    title,
+    prompt: "night drive",
+    lyrics: null,
+    tags: [],
+    bpm: null,
+    keyScale: null,
+    timeSignature: null,
+    durationS: 10,
+    seed: null,
+    model: "demo",
+    variationGroupId: id,
+    audioPath: `${id}/master.mp3`,
+    lrc: null,
+    qualityScore: null,
+    artSeed: id,
+    favorite: false,
+    createdAt: 0,
+    ...more,
+  };
+  await page.route(`**/api/songs/${id}`, (route) => route.fulfill({ json: song }));
+  await page.route(`**/api/audio/${id}/**`, (route) =>
+    route.fulfill({ path: "public/demo-clip.mp3", contentType: "audio/mpeg" }),
+  );
+  return id;
+}

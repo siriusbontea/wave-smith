@@ -4,7 +4,7 @@
  */
 import os from "node:os";
 import { expect, type Page, test } from "@playwright/test";
-import { dismissTourIfPresent } from "./helpers";
+import { dismissTourIfPresent, madeUpSong } from "./helpers";
 
 const ORIGIN = "http://127.0.0.1:3100";
 const LOOKS = ["wavesmith", "classic", "studio", "neon", "analog", "zine", "aurora", "mainstage"];
@@ -47,35 +47,6 @@ function collectErrors(page: Page): string[] {
     if (m.type() === "error") errors.push(m.text());
   });
   return errors;
-}
-
-/** Serves a song that is not in the library, so no finished job is left in the
- *  queue the other specs read. Returns its id. */
-async function madeUpSong(page: Page, title: string): Promise<string> {
-  const id = "appearance-song";
-  const song = {
-    id,
-    title,
-    prompt: "night drive",
-    lyrics: null,
-    tags: [],
-    bpm: null,
-    keyScale: null,
-    timeSignature: null,
-    durationS: 10,
-    seed: null,
-    model: "demo",
-    variationGroupId: id,
-    audioPath: `${id}/master.mp3`,
-    lrc: null,
-    qualityScore: null,
-    artSeed: id,
-    favorite: false,
-    createdAt: 0,
-  };
-  await page.route(`**/api/songs/${id}`, (route) => route.fulfill({ json: song }));
-  await page.route(`**/api/audio/${id}/**`, (route) => route.fulfill({ path: "public/demo-clip.mp3", contentType: "audio/mpeg" }));
-  return id;
 }
 
 test.beforeEach(async ({ page }) => dismissTourIfPresent(page));
@@ -236,6 +207,25 @@ test("the seek bar stays long enough to use in wider windows", async ({ page }) 
       const bar = (await player.locator('[data-slot="slider"]').boundingBox())!;
       expect(bar.width, `${id} at ${width}`).toBeGreaterThanOrEqual(240);
     }
+  }
+});
+
+test("the seek bar stays long enough in the standard look with a middle-length title", async ({ page }) => {
+  // 165 px and 150 px before the rule was there for this look.
+  for (const [width, length] of [
+    [640, 40],
+    [768, 60],
+  ] as const) {
+    const title = "Slow piano ballad, rain on the window, nobody home (take 12)".slice(0, length - 1) + ")";
+    const song = await madeUpSong(page, title);
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/library/${song}`);
+    expect(await look(page)).toBeNull();
+    const player = page.getByTestId("mini-player");
+    await expect(player.getByRole("link")).toHaveText(title);
+    await page.evaluate(() => document.fonts.ready);
+    const bar = (await player.locator('[data-slot="slider"]').boundingBox())!;
+    expect(bar.width, `${length} characters at ${width}`).toBeGreaterThanOrEqual(240);
   }
 });
 

@@ -7,11 +7,14 @@
  * button beside it (12 spacing units: the button and one gap), so a long title
  * is cut short on screen and stays whole for a screen reader. In a wider window
  * the seek bar shares the line, and wraps to its own when the title is long.
+ * Its height is kept in --ws-player-height for the messages in the corner
+ * (components/providers.tsx), which would otherwise cover the play button.
  */
 "use client";
 
 import { Pause, Play } from "lucide-react";
 import Link from "next/link";
+import { useEffect, useRef } from "react";
 import { CoverArt } from "@/components/cover-art";
 import { Slider } from "@/components/ui/slider";
 import { usePlayer } from "@/lib/audio/store";
@@ -19,12 +22,31 @@ import { formatTime } from "@/lib/format";
 
 export function MiniPlayer() {
   const { current, isPlaying, currentTime, duration, toggle, seek } = usePlayer();
+  const bar = useRef<HTMLDivElement>(null);
+  const shown = current !== null;
+  useEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const root = document.documentElement.style;
+    // Up to the bottom of the window: a floating player has a gap under it.
+    const measure = () => {
+      const gap = parseFloat(getComputedStyle(el).marginBottom) || 0;
+      root.setProperty("--ws-player-height", `${el.offsetHeight + gap}px`);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.removeProperty("--ws-player-height");
+    };
+  }, [shown]);
   if (!current) return null;
 
   const total = duration || current.durationS || 0;
 
   return (
     <div
+      ref={bar}
       data-testid="mini-player"
       className="ws-player sticky bottom-0 z-20 flex flex-wrap items-center gap-3 border-t bg-card/95 px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur"
     >

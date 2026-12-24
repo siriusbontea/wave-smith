@@ -7,7 +7,15 @@
  */
 import { env } from "@/lib/env";
 import type { LyricsBrief } from "@/lib/lyrics/types";
-import { buildGrokMessages, GrokUnconfiguredError, parseGrokPlan, type SongPlan } from "./plan";
+import { readLimited } from "@/lib/providers/read-limited";
+import {
+  buildGrokMessages,
+  GrokUnconfiguredError,
+  parseGrokPlan,
+  ReplyTooLongError,
+  type ChatMessage,
+  type SongPlan,
+} from "./plan";
 import { readGrokApiKey } from "./secrets";
 
 export class GrokClient {
@@ -20,7 +28,12 @@ export class GrokClient {
     return readGrokApiKey().key != null;
   }
 
-  async planLyrics(brief: LyricsBrief, abandoned?: AbortSignal): Promise<SongPlan> {
+  planLyrics(brief: LyricsBrief, abandoned?: AbortSignal): Promise<SongPlan> {
+    return this.ask(buildGrokMessages(brief), parseGrokPlan, abandoned);
+  }
+
+  /** One request. `read` turns the answer into what was asked for, or throws. */
+  async ask<T>(messages: ChatMessage[], read: (answer: string) => T, abandoned?: AbortSignal): Promise<T> {
     const key = readGrokApiKey().key;
     if (!key) throw new GrokUnconfiguredError();
 
@@ -36,7 +49,7 @@ export class GrokClient {
         body: JSON.stringify({
           model: this.model,
           temperature: 0.85,
-          messages: buildGrokMessages(brief),
+          messages,
         }),
         signal: abandoned ? AbortSignal.any([timeout, abandoned]) : timeout,
       });
@@ -50,10 +63,12 @@ export class GrokClient {
       throw new Error(`Grok HTTP ${res.status}: ${detail.slice(0, 200)}`);
     }
 
-    const body = (await res.json()) as {
+    const text = await readLimited(res);
+    if (text === null) throw new ReplyTooLongError();
+    const body = JSON.parse(text) as {
       choices?: Array<{ message?: { content?: string | null } }>;
     };
     const content = body.choices?.[0]?.message?.content ?? "";
-    return parseGrokPlan(content);
+    return read(content);
   }
 }

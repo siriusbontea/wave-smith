@@ -88,7 +88,7 @@ function redPairs(look: Look, { colors, accent2, backdrop }: Palette): [string, 
 }
 
 function expectReadable(look: Look, mode: Mode, palette: Palette, context = "") {
-  // The app's own look with nothing picked keeps main's red, whatever it measures.
+  // The app's own look with nothing picked keeps main's red. Its Delete button has a test of its own.
   const own = look.style === null && !context;
   const rows = [...pairs(look, mode, palette), ...(own ? [] : redPairs(look, palette))];
   for (const [name, ratio, min] of rows) {
@@ -133,6 +133,23 @@ describe("the app's own look", () => {
     expect(pickedCss(buildPicked(DEFAULT_LOOK))).toBe("");
     expect(lookAttrs(DEFAULT_LOOK)).toEqual({});
     expect(looksCss()).not.toContain(DEFAULT_LOOK.id);
+  });
+
+  it("has a readable Delete button in light mode", () => {
+    // The rule in app/look.css: a solid wash, and in light mode a little black in the red.
+    const black = Number(read("app/look.css").match(/color: color-mix\(in oklab, var\(--destructive\) (\d+)%, black\);/)![1]);
+    const light = buildPalette(DEFAULT_LOOK, "light").colors;
+    const words = mix(light.destructive, { l: 0, c: 0, h: 0 }, 1 - black / 100);
+    const button = over(light.destructive, DELETE_WASH, light.background);
+    expect(contrastRatio(words, button)).toBeGreaterThanOrEqual(TEXT_MIN + SPARE);
+    expect(contrastRatio(light.destructive, button)).toBeLessThan(TEXT_MIN); // why the rule is there
+  });
+
+  it("has a readable Delete button in dark mode, also when pointed at", () => {
+    const wash = Number(read("app/look.css").match(/html\.dark:not[^{]+:hover \{\s*background-color: color-mix\(in oklab, var\(--destructive\) (\d+)%/)![1]) / 100;
+    const { destructive, background } = buildPalette(DEFAULT_LOOK, "dark").colors;
+    expect(contrastRatio(destructive, over(destructive, wash, background))).toBeGreaterThanOrEqual(TEXT_MIN + SPARE);
+    expect(contrastRatio(destructive, over(destructive, 0.3, background))).toBeLessThan(TEXT_MIN); // the component's own
   });
 
   it("changes only the mode a colour was picked in", () => {

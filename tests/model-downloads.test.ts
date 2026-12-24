@@ -501,7 +501,7 @@ describe("the choice of a planning model", () => {
 
   it("an engine installed elsewhere is believed over an empty folder here", async () => {
     fs.rmSync(checkpoints, { recursive: true });
-    const engine = (data: unknown) => fetchMock.mockImplementation(async (url) => (String(url).endsWith("/v1/models") ? answer(data) : Promise.reject(new Error("offline"))));
+    const engine = (data: unknown) => fetchMock.mockImplementation(async (url) => (String(url).endsWith("/v1/model_inventory") ? answer(data) : Promise.reject(new Error("offline"))));
     engine({ lm_models: [{ name: SMALL }, { name: STANDARD }], loaded_lm_model: null });
     expect(await planningModelToLoad()).toBe(STANDARD);
     engine({ lm_models: [{ name: LARGE }], loaded_lm_model: LARGE });

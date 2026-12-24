@@ -53,6 +53,8 @@ export interface HealthView {
     llmInitialized: boolean;
     loadedModel: string | null;
     loadedLmModel: string | null;
+    /** Its files are in the engine folder. It can also run from somewhere else. */
+    installed?: boolean;
   };
   /** Which engine makes new songs. */
   musicEngine?: MusicEngineSummary;
@@ -185,7 +187,7 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
     if (res.status === 404) {
       throw new Error(
         detail ??
-          "Wavesmith API not found — the app server may not be running. Start it with scripts/dev.sh (or pnpm dev).",
+          "Couldn't find that part of Wavesmith. It may not be running properly. On the computer, type wavesmith stop, then wavesmith start. Then reload this page.",
       );
     }
     throw new Error(detail ?? `Request failed (${res.status})`);
@@ -271,6 +273,36 @@ export async function generateLyrics(
     signal,
   });
   return jsonOrThrow<LyricsResult>(res);
+}
+
+/** What both small writing jobs answer beside their text (app/api/assist). */
+interface Assisted {
+  source: LyricsResult["source"];
+  notice: string | null;
+}
+
+async function assist<T>(body: Record<string, unknown>, signal: AbortSignal): Promise<T & Assisted> {
+  const res = await request("/api/assist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const answer = await jsonOrThrow<T & Assisted>(res);
+  // A request cut off in the middle of the answer reads as no answer.
+  signal.throwIfAborted();
+  return answer;
+}
+
+export function improveDescription(idea: string, instrumental: boolean, signal: AbortSignal) {
+  return assist<{ description: string }>({ task: "describe", idea: idea.trim().slice(0, 2000), instrumental }, signal);
+}
+
+export function suggestTitles(song: { prompt: string; lyrics: string }, signal: AbortSignal) {
+  return assist<{ titles: string[] }>(
+    { task: "titles", prompt: song.prompt.slice(0, 2000), lyrics: song.lyrics.slice(0, 10_000) },
+    signal,
+  );
 }
 
 export async function alignLyrics(

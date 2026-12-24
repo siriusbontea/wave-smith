@@ -3,7 +3,8 @@
  *
  * lib/theme/css.ts sets variables and data-ws-* attributes on <html>. Every
  * rule here needs one of those attributes, so the app's own look, which sets
- * none, is untouched. The rules sit outside Tailwind's layers on purpose: that
+ * none, is untouched, except by two rules that correct it: the Delete button in
+ * light mode, and the length of the seek bar. The rules sit outside Tailwind's layers on purpose: that
  * makes them win over a component's utility classes, so components need only a
  * few ws-* hooks and the server sends the same HTML for every look.
  *
@@ -29,14 +30,27 @@ html[data-ws-colors] [data-slot="button"][data-variant="default"]:hover {
    through, and pointing at it adds a line instead of a stronger wash.
    It is laid over the background, not mixed with it: mixing uses reds a screen
    cannot show and comes out darker than the contrast check expects.
-   The share of red is DELETE_WASH in lib/theme/palette.ts. */
-html[data-ws-colors] [data-slot="button"][data-variant="destructive"] {
+   The share of red is DELETE_WASH in lib/theme/palette.ts.
+   The app's own look needs it in light mode, where the words were too faint. */
+:is(html[data-ws-colors], html:not(.dark)) [data-slot="button"][data-variant="destructive"] {
   --ws-wash: color-mix(in oklab, var(--destructive) 10%, transparent);
   background: linear-gradient(var(--ws-wash), var(--ws-wash)) var(--background);
 }
 
-html[data-ws-colors] [data-slot="button"][data-variant="destructive"]:hover {
+:is(html[data-ws-colors], html:not(.dark)) [data-slot="button"][data-variant="destructive"]:hover {
   border-color: var(--destructive);
+}
+
+/* The app's own look in dark mode is fine until pointed at: the stronger wash is
+   too close to the words. It keeps its wash and gets the line instead. */
+html.dark:not([data-ws-colors]) [data-slot="button"][data-variant="destructive"]:hover {
+  background-color: color-mix(in oklab, var(--destructive) 20%, transparent);
+  border-color: var(--destructive);
+}
+
+/* The other looks' reds are made for this wash. The app's own is a shade short. */
+html:not(.dark):not([data-ws-look]) [data-slot="button"][data-variant="destructive"] {
+  color: color-mix(in oklab, var(--destructive) 96%, black);
 }
 
 /* ── Type ─────────────────────────────────────────────────────────────────── */
@@ -204,10 +218,10 @@ html[data-ws-player="floating"] .ws-player {
   box-shadow: 0 18px 50px -18px rgb(0 0 0 / calc(var(--ws-shadow-mode) * 0.7));
 }
 
-/* Wider type leaves less room beside the title. Below this width the seek bar
-   is hard to aim at, so it takes its own line instead. */
+/* A long title leaves little room beside it. Below this width the seek bar is
+   hard to aim at, so it takes its own line instead. In every look. */
 @media (min-width: 640px) {
-  html[data-ws-look] .ws-seek {
+  .ws-seek {
     min-width: 15rem;
   }
 }

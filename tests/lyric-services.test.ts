@@ -20,7 +20,7 @@ import { gatewaySecret } from "@/lib/phone/secret";
 import { checkServiceAddress } from "@/lib/providers/address";
 import { LYRIC_SERVICES, SERVICE_IDS } from "@/lib/providers/catalog";
 import { MAX_REPLY_CHARS } from "@/lib/grok/plan";
-import { MAX_REPLY_BYTES } from "@/lib/providers/client";
+import { MAX_REPLY_BYTES } from "@/lib/providers/read-limited";
 import { clearServiceKey, saveServiceKey, serviceKeyPath } from "@/lib/providers/keys";
 import { getCustomAddress, setCustomAddress, setService, setServiceModel } from "@/lib/providers/service";
 import { deleteSetting, listSettings } from "@/lib/settings/queries";

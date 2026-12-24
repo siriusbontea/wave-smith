@@ -50,7 +50,7 @@ export async function alignLyrics(input: {
   const python = resolveAlignPython();
   if (!python) throw new Error(ALIGNER_MISSING);
   const script = path.resolve("scripts/align_lyrics.py");
-  if (!fs.existsSync(script)) throw new Error("scripts/align_lyrics.py is missing.");
+  if (!fs.existsSync(script)) throw new Error(`${ALIGNER_MISSING} A file of Wavesmith itself is missing (scripts/align_lyrics.py).`);
 
   const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "ws-align-"));
   const lyricsPath = path.join(/*turbopackIgnore: true*/ dir, "lyrics.txt");

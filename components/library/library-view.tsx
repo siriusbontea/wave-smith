@@ -17,6 +17,9 @@ import { Input } from "@/components/ui/input";
 import { fetchSongs, importLibrary, type SongView } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 
+/** Columns a set of takes covers in the shared grid. */
+const GROUP_SPAN = ["", "col-span-1", "col-span-2", "col-span-2 sm:col-span-3", "col-span-2 sm:col-span-3 md:col-span-4"];
+
 export function LibraryView() {
   const { data: songs, refetch } = useQuery({
     queryKey: ["songs"],
@@ -54,6 +57,8 @@ export function LibraryView() {
     }
     return [...map.values()];
   }, [filtered]);
+
+  const hasSets = groups.some((group) => group.length > 1);
 
   async function onImportFile(file: File) {
     try {
@@ -160,25 +165,34 @@ export function LibraryView() {
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-6">
+        // One shared grid: takes of one idea sit together under their label, and
+        // single songs fill the columns beside them instead of a row each.
+        <div
+          className={
+            view === "grid" ? "grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 md:grid-cols-4" : "flex flex-col gap-6"
+          }
+        >
           {groups.map((group) => (
-            <div key={group[0]!.variationGroupId} className="flex flex-col gap-2">
-              {group.length > 1 && (
-                <p className="text-xs font-medium text-muted-foreground">
-                  {group.length} variations
+            <div
+              key={group[0]!.variationGroupId}
+              data-testid="song-group"
+              className={
+                view === "grid"
+                  ? cn("grid grid-cols-subgrid content-start gap-y-2", GROUP_SPAN[Math.min(group.length, 4)])
+                  : "flex flex-col gap-2"
+              }
+            >
+              {group.length > 1 ? (
+                <p className="col-span-full text-xs font-medium text-muted-foreground">{group.length} variations</p>
+              ) : view === "grid" && hasSets ? (
+                // An empty label, so that cards in one row line up. With two columns no song shares a row with a set.
+                <p className="col-span-full hidden sm:block text-xs font-medium" aria-hidden>
+                  &nbsp;
                 </p>
-              )}
-              <div
-                className={cn(
-                  view === "grid"
-                    ? "grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4"
-                    : "flex flex-col gap-2",
-                )}
-              >
-                {group.map((song) => (
-                  <SongCard key={song.id} song={song} view={view} />
-                ))}
-              </div>
+              ) : null}
+              {group.map((song) => (
+                <SongCard key={song.id} song={song} view={view} />
+              ))}
             </div>
           ))}
         </div>

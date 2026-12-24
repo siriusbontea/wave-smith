@@ -9,6 +9,8 @@
  * and nothing else changes.
  */
 
+import type { ChatMessage } from "@/lib/grok/plan";
+
 export interface LyricsBrief {
   /** What the song is about / the vibe (usually the Create-page prompt). */
   prompt: string;
@@ -27,4 +29,6 @@ export interface LyricsClient {
   available(): Promise<boolean>;
   /** Returns lyrics formatted with the engine's structure tags ([verse], [chorus], ...). */
   generateLyrics(brief: LyricsBrief): Promise<string>;
+  /** Any other writing job (lib/lyrics/tasks.ts). Returns the raw answer. */
+  write(messages: ChatMessage[], signal: AbortSignal): Promise<string>;
 }

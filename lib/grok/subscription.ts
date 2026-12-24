@@ -7,14 +7,30 @@
  */
 import os from "node:os";
 import { GrokBuildError, runGrokBuild, type GrokBuildOutput } from "@/cli/grok-build.ts";
-import { buildGrokMessages, parseGrokPlan, type SongPlan } from "@/lib/grok/plan";
+import {
+  buildGrokMessages,
+  LYRICS_WANTED,
+  parseGrokPlan,
+  UnusableReplyError,
+  type ChatMessage,
+  type SongPlan,
+  type Wanted,
+} from "@/lib/grok/plan";
 import { recordGrokUsage } from "@/lib/grok/usage";
 import type { LyricsBrief } from "@/lib/lyrics/types";
 
-export async function planWithGrokSubscription(brief: LyricsBrief, abandoned?: AbortSignal): Promise<SongPlan> {
-  const messages = buildGrokMessages(brief);
+export function planWithGrokSubscription(brief: LyricsBrief, abandoned?: AbortSignal): Promise<SongPlan> {
+  return askGrokSubscription(buildGrokMessages(brief), parseGrokPlan, abandoned);
+}
+
+/** One run. `read` turns the answer into what was asked for, or throws. */
+export async function askGrokSubscription<T>(
+  messages: ChatMessage[],
+  read: (answer: string) => T,
+  abandoned?: AbortSignal,
+): Promise<T> {
   const system = messages[0]?.content ?? "";
-  const prompt = messages[1]?.content ?? brief.prompt;
+  const prompt = messages[1]?.content ?? "";
   const model = process.env.GROK_BUILD_MODEL?.trim() || undefined;
   const output = await runGrokBuild({
     prompt,
@@ -25,7 +41,7 @@ export async function planWithGrokSubscription(brief: LyricsBrief, abandoned?: A
     signal: abandoned,
   });
   recordGrokUsage(usageFrom(output));
-  return parseGrokPlan(output.text);
+  return read(output.text);
 }
 
 function usageFrom(output: GrokBuildOutput) {
@@ -43,19 +59,24 @@ export function friendlySubscriptionError(err: unknown, willFallback: boolean): 
   const tail = willFallback
     ? " Using the local writer instead."
     : " The local lyrics writer isn't running — write the words yourself, or start Ollama.";
+  return `${explainSubscriptionError(err)}${tail}`;
+}
+
+/** What happened, in one sentence. The caller adds what happens next. */
+export function explainSubscriptionError(err: unknown, wanted: Wanted = LYRICS_WANTED): string {
   if (err instanceof GrokBuildError) {
     if (err.kind === "unauthenticated") {
-      return `Grok Build is not signed in. Open Terminal and run \`grok login\`.${tail}`;
+      return "Grok Build is not signed in. Open Terminal and run `grok login`.";
     }
     if (err.kind === "missing") {
-      if (/absolute path/.test(err.message)) return `${err.message}${tail}`;
-      return `Grok Build CLI was not found. Install it, then open Terminal and run \`grok login\`.${tail}`;
+      if (/absolute path/.test(err.message)) return err.message;
+      return "Grok Build CLI was not found. Install it, then open Terminal and run `grok login`.";
     }
-    return `${err.message}${tail}`;
+    return err.message;
   }
   const message = err instanceof Error ? err.message : "";
-  if (/declined|didn't return structured lyrics|empty reply/i.test(message)) {
-    return `Grok Build didn't return lyrics.${tail}`;
+  if (err instanceof UnusableReplyError || /declined|didn't return structured lyrics|empty reply/i.test(message)) {
+    return `Grok Build didn't return ${wanted.answer}.`;
   }
-  return `Grok Build didn't answer.${tail}`;
+  return "Grok Build didn't answer.";
 }

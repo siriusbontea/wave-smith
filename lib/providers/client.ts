@@ -1,5 +1,5 @@
 /**
- * lib/providers/client.ts — one lyric request to the service the person chose.
+ * lib/providers/client.ts — one writing request to the service the person chose.
  *
  * Uses the same songwriter prompt and reply parser as Grok hybrid
  * (lib/grok/plan.ts). Differences from that client, and why:
@@ -13,19 +13,22 @@
 import {
   buildGrokMessages,
   GrokRefusalError,
+  LYRICS_WANTED,
   parseGrokPlan,
   ReplyTooLongError,
+  type ChatMessage,
   type SongPlan,
+  type Wanted,
 } from "@/lib/grok/plan";
 import type { LyricsBrief } from "@/lib/lyrics/types";
 import { LYRIC_SERVICES, sentenceStart, type ServiceId } from "./catalog";
 import { KEY_PATTERN } from "./keys";
+import { readLimited } from "./read-limited";
 import type { ReadyService } from "./service";
 
 /** A server on this computer can be as slow as Ollama, which gets the same three minutes. */
 const TIMEOUT_MS = 120_000;
 const CUSTOM_TIMEOUT_MS = 180_000;
-export const MAX_REPLY_BYTES = 1024 * 1024;
 
 export type ServiceErrorKind =
   | "offline"
@@ -52,7 +55,7 @@ export class ServiceError extends Error {
 }
 
 /** What happened, in one sentence. The caller adds what happens next. */
-export function explainServiceError(err: unknown, id: ServiceId): string {
+export function explainServiceError(err: unknown, id: ServiceId, wanted: Wanted = LYRICS_WANTED): string {
   const { name } = LYRIC_SERVICES[id];
   const who = sentenceStart(name);
   switch (err instanceof ServiceError ? err.kind : "server") {
@@ -65,7 +68,7 @@ export function explainServiceError(err: unknown, id: ServiceId): string {
     case "redirect":
       return `${who} tried to pass the request on to another address, so Wavesmith stopped.`;
     case "too-long":
-      return `${who} sent far more than a song, so Wavesmith stopped reading.`;
+      return `${who} sent far more than ${wanted.whole}, so Wavesmith stopped reading.`;
     case "key":
       return `${who} rejected the API key.`;
     case "key-missing":
@@ -83,29 +86,11 @@ export function explainServiceError(err: unknown, id: ServiceId): string {
     case "bad-request":
       return `${who} didn't accept the request. Check the model name and the key in Settings.`;
     case "refused":
-      return `${who} declined this lyric request under its own rules.`;
+      return `${who} declined this ${wanted.request} under its own rules.`;
     case "unusable":
-      return `${who} answered, but not with lyrics Wavesmith can use.`;
+      return `${who} answered, but not with ${wanted.answer} Wavesmith can use.`;
     case "server":
       return `${who} had a problem and didn't answer properly.`;
-  }
-}
-
-async function readLimited(res: Response): Promise<string> {
-  if (!res.body) return "";
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    bytes += value.byteLength;
-    if (bytes > MAX_REPLY_BYTES) {
-      void reader.cancel().catch(() => undefined);
-      throw new ServiceError("too-long");
-    }
-    text += decoder.decode(value, { stream: true });
   }
 }
 
@@ -137,7 +122,7 @@ function errorKind(status: number, error: unknown): ServiceErrorKind {
   return "server";
 }
 
-function planFrom(text: string): SongPlan {
+function readReply<T>(text: string, read: (answer: string) => T): T {
   const body = parseJson(text);
   // Some gateways answer 200 and put the failure in the body.
   if (body.error && !body.choices) {
@@ -157,19 +142,27 @@ function planFrom(text: string): SongPlan {
   const answer = (message.content.split("</think>").pop() ?? "").trim();
   if (answer.startsWith("<think>")) throw new ServiceError("unusable");
   try {
-    return parseGrokPlan(answer);
+    return read(answer);
   } catch (err) {
     if (err instanceof GrokRefusalError) throw new ServiceError("refused");
     throw new ServiceError(err instanceof ReplyTooLongError ? "too-long" : "unusable");
   }
 }
 
-/** `abandoned` stops the request when nobody is waiting for it any more. */
-export async function planWithService(
+export function planWithService(service: ReadyService, brief: LyricsBrief, abandoned: AbortSignal): Promise<SongPlan> {
+  return askService(service, buildGrokMessages(brief), parseGrokPlan, abandoned);
+}
+
+/**
+ * `read` turns the answer into what was asked for, or throws.
+ * `abandoned` stops the request when nobody is waiting for it any more.
+ */
+export async function askService<T>(
   service: ReadyService,
-  brief: LyricsBrief,
+  messages: ChatMessage[],
+  read: (answer: string) => T,
   abandoned: AbortSignal,
-): Promise<SongPlan> {
+): Promise<T> {
   const { id, baseUrl, model, key } = service;
   if (key && !KEY_PATTERN.test(key)) throw new ServiceError("key-shape");
   const timeout = AbortSignal.timeout(id === "custom" ? CUSTOM_TIMEOUT_MS : TIMEOUT_MS);
@@ -180,7 +173,7 @@ export async function planWithService(
         "Content-Type": "application/json",
         ...(key ? { Authorization: `Bearer ${key}` } : {}),
       },
-      body: JSON.stringify({ model, messages: buildGrokMessages(brief) }),
+      body: JSON.stringify({ model, messages }),
       redirect: "manual",
       cache: "no-store",
       signal: AbortSignal.any([timeout, abandoned]),
@@ -190,8 +183,9 @@ export async function planWithService(
       throw new ServiceError("redirect");
     }
     const text = await readLimited(res);
+    if (text === null) throw new ServiceError("too-long");
     if (!res.ok) throw new ServiceError(errorKind(res.status, parseJson(text).error));
-    return planFrom(text);
+    return readReply(text, read);
   } catch (err) {
     if (err instanceof ServiceError) throw err.kind === "key" && !key ? new ServiceError("key-missing") : err;
     // The original error is dropped on purpose: it can quote a header.

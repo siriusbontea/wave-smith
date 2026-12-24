@@ -1,0 +1,112 @@
+{
+  "nothingLoaded": {
+    "/v1/models": {
+      "object": "list",
+      "data": []
+    },
+    "/v1/model_inventory": {
+      "data": {
+        "models": [
+          {
+            "name": "acestep-v15-turbo",
+            "is_default": true,
+            "is_loaded": false,
+            "supported_task_types": [
+              "text2music",
+              "repaint",
+              "cover",
+              "cover-nofsq",
+              "extract",
+              "lego",
+              "complete"
+            ]
+          }
+        ],
+        "default_model": "acestep-v15-turbo",
+        "lm_models": [
+          {
+            "name": "acestep-5Hz-lm-0.6B",
+            "is_loaded": false
+          },
+          {
+            "name": "acestep-5Hz-lm-1.7B",
+            "is_loaded": false
+          }
+        ],
+        "loaded_lm_model": null,
+        "llm_initialized": false
+      },
+      "code": 200,
+      "error": null,
+      "timestamp": 1798110031011,
+      "extra": null
+    }
+  },
+  "standardLoaded": {
+    "/v1/models": {
+      "object": "list",
+      "data": [
+        {
+          "id": "acestep/acestep-v15-turbo",
+          "name": "ACE-Step acestep-v15-turbo",
+          "created": 1795518031,
+          "input_modalities": [
+            "text",
+            "audio"
+          ],
+          "output_modalities": [
+            "audio",
+            "text"
+          ],
+          "context_length": 4096,
+          "max_output_length": 300,
+          "pricing": {
+            "prompt": "0",
+            "completion": "0",
+            "request": "0",
+            "image": "0"
+          },
+          "description": "AI music generation model",
+          "architecture": null
+        }
+      ]
+    },
+    "/v1/model_inventory": {
+      "data": {
+        "models": [
+          {
+            "name": "acestep-v15-turbo",
+            "is_default": true,
+            "is_loaded": true,
+            "supported_task_types": [
+              "text2music",
+              "repaint",
+              "cover",
+              "cover-nofsq",
+              "extract",
+              "lego",
+              "complete"
+            ]
+          }
+        ],
+        "default_model": "acestep-v15-turbo",
+        "lm_models": [
+          {
+            "name": "acestep-5Hz-lm-0.6B",
+            "is_loaded": false
+          },
+          {
+            "name": "acestep-5Hz-lm-1.7B",
+            "is_loaded": true
+          }
+        ],
+        "loaded_lm_model": "acestep-5Hz-lm-1.7B",
+        "llm_initialized": true
+      },
+      "code": 200,
+      "error": null,
+      "timestamp": 1798110031018,
+      "extra": null
+    }
+  }
+}

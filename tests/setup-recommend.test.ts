@@ -3,7 +3,13 @@
  * reading of the engine's own answer, and our rule of thumb for the writer.
  */
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { planningLoad } from "@/lib/engine/planning-model";
+import { env } from "@/lib/env";
 import { foldPullLine } from "@/lib/setup/ollama";
 import { setupCommand } from "@/lib/setup/setup-command";
 import {
@@ -112,6 +118,41 @@ describe("which planning model is loaded: a name that is not whole is never sent
   it("stops when none is whole, or when the engine would fetch Standard whatever is named", () => {
     expect(load(null, [])).toMatchObject({ model: null, stop: expect.stringContaining("No planning model is whole on this computer.") as string });
     expect(load(SMALL, [SMALL], false)).toMatchObject({ model: null, stop: expect.stringContaining("Standard (1.7B) is not on this computer.") as string });
+  });
+});
+
+describe("an engine installed elsewhere", () => {
+  // What the pinned engine's own routes answered on 2026-12-24, no model loaded
+  // for the first and Standard loaded for the second.
+  type Answers = Record<string, unknown>;
+  const real = JSON.parse(fs.readFileSync("tests/fixtures/engine-model-lists.json", "utf8")) as Record<string, Answers>;
+
+  it.each(["nothingLoaded", "standardLoaded"])("elsewhere, %s: its own list of planning models is read", async (name) => {
+    const answers = real[name]!;
+    const asked: string[] = [];
+    const server = http.createServer((req, res) => {
+      asked.push(req.url ?? "");
+      const body = answers[req.url ?? ""];
+      res.writeHead(body ? 200 : 404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body ?? { detail: "Not Found" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const before = { dir: env.ENGINE_DIR, url: env.ENGINE_URL };
+    // The engine folder is there and holds no models, so the engine is asked.
+    env.ENGINE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ws-no-models-"));
+    env.ENGINE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      expect(await planningLoad()).toEqual({ model: STANDARD, note: null, stop: null, fromEngine: true });
+      expect(asked).toEqual(["/v1/model_inventory"]);
+      // The address that looks right has no planning models in it.
+      expect(answers["/v1/models"]).toMatchObject({ object: "list" });
+      expect(JSON.stringify(answers["/v1/models"])).not.toContain("acestep-5Hz-lm");
+    } finally {
+      fs.rmSync(env.ENGINE_DIR, { recursive: true, force: true });
+      Object.assign(env, { ENGINE_DIR: before.dir, ENGINE_URL: before.url });
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

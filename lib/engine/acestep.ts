@@ -61,13 +61,17 @@ interface ResultElement {
   };
 }
 
-/** The planning models an engine sees in its own folder (GET /v1/models), or null without an answer. */
+/**
+ * The planning models an engine sees in its own folder, or null without an answer.
+ * The address is /v1/model_inventory: another route of the engine sits in front of
+ * the shorter one its docs name, and lists no planning models (ENGINE_NOTES §3).
+ */
 export async function listEnginePlanningModels(
   baseUrl = env.ENGINE_URL,
 ): Promise<{ names: string[]; loaded: string | null } | null> {
   assertLoopbackBaseUrl(baseUrl, "ENGINE_URL");
   try {
-    const res = await fetch(`${baseUrl}/v1/models`, { signal: AbortSignal.timeout(3000), cache: "no-store" });
+    const res = await fetch(`${baseUrl}/v1/model_inventory`, { signal: AbortSignal.timeout(3000), cache: "no-store" });
     if (!res.ok) return null;
     const { data } = (await res.json()) as { data?: { lm_models?: unknown; loaded_lm_model?: unknown } };
     const isName = (value: unknown): value is string => typeof value === "string" && /^[\w.-]{1,100}$/.test(value);

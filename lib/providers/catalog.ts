@@ -106,12 +106,13 @@ export function sentenceStart(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-/** Said before a key is saved. It matches what lib/grok/plan.ts puts in a request. */
+/** Said before a key is saved. It matches what lib/grok/plan.ts and lib/lyrics/tasks.ts put in a request. */
 export function whatIsSent(id: ServiceId): string {
   const to = id === "custom" ? "that address" : LYRIC_SERVICES[id].name;
   const base =
-    `Each time you ask it to write, your prompt is sent to ${to}: the song description, style, language and the Explicit choice, ` +
-    "including any lyrics you typed in the description. The lyrics box and your audio are not sent.";
+    `Each time you ask it to write lyrics, your prompt is sent to ${to}: the song description, style, language and the Explicit choice, ` +
+    "including any lyrics you typed in the description. Improve description sends the description and whether the song is " +
+    "instrumental. Suggest titles, on a song's page, sends that song's description and lyrics. Your audio is never sent.";
   return id === "custom"
     ? `${base} If the address is on this computer, Wavesmith sends it nowhere else. What that server does with it is up to that server.`
     : base;

@@ -1,7 +1,7 @@
 /**
  * components/status-banner.tsx — the first-run honesty banner (spec §9.1).
- * Three states from /api/health: offline → how to start; starting → the
- * one-time model download/warm-up message with elapsed time; ready → hidden.
+ * Three states from /api/health: offline → how to start, or how to install;
+ * starting → the one-time model download/warm-up message with elapsed time; ready → hidden.
  * With a hosted music engine there is nothing to start: only a missing key shows.
  * An unfinished setup is said here on Settings, the one page it does not cover.
  */
@@ -9,9 +9,21 @@
 
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useBlockingSetup } from "@/components/setup-gate";
 import { fetchHealth } from "@/lib/client/api";
+
+/** This page still answers, so starting without stopping first would only say "already running" (cli/run.ts). */
+const RESTART = (
+  <>
+    {["wavesmith stop", "wavesmith start"].map((command, i) => (
+      <Fragment key={command}>
+        {i ? ", then " : null}
+        <code className="rounded bg-muted px-1 py-0.5">{command}</code>
+      </Fragment>
+    ))}
+  </>
+);
 
 export function StatusBanner() {
   const { data, isError, isLoading } = useQuery({
@@ -77,6 +89,24 @@ export function StatusBanner() {
     );
   }
 
+  if (state === "offline" && data.engine.installed === false) {
+    return (
+      <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm" data-testid="engine-missing">
+        <span className="font-medium">The music engine is not running, and it is not in Wavesmith&apos;s folder.</span> New
+        songs cannot be made until it is there and running. On the computer, run the Wavesmith installer again. When it has
+        finished, restart Wavesmith in Terminal: {RESTART}. To check the setup, type{" "}
+        <code className="rounded bg-muted px-1 py-0.5">wavesmith doctor</code>.
+        <details className="mt-1 text-muted-foreground">
+          <summary className="cursor-pointer">How it works</summary>
+          <p className="mt-1">
+            If you keep the engine somewhere else, it only has to be started there. You can also choose a hosted music
+            engine in Settings, on the computer.
+          </p>
+        </details>
+      </div>
+    );
+  }
+
   if (state === "offline") {
     return (
       <div role="status" className="border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm">
@@ -85,9 +115,8 @@ export function StatusBanner() {
         <details className="mt-1 text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">
-            Whoever set up this computer can start it with{" "}
-            <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code>. If it was never installed, run
-            the installer again, or choose a hosted music engine in Settings.
+            Whoever set up this computer can restart Wavesmith in Terminal: {RESTART}. If the engine was never
+            installed, run the installer again first, or choose a hosted music engine in Settings.
           </p>
         </details>
       </div>
@@ -102,8 +131,7 @@ export function StatusBanner() {
       {elapsed >= 90 ? (
         <span className="mt-1 block text-muted-foreground">
           Models load on your first <strong>Forge</strong> — stem separation uses Demucs separately
-          and does not need the engine. If Forge also fails, restart{" "}
-          <code className="rounded bg-muted px-1 py-0.5">wavesmith start</code>.
+          and does not need the engine. If Forge also fails, restart Wavesmith in Terminal: {RESTART}.
         </span>
       ) : null}
     </div>

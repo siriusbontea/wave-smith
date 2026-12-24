@@ -43,7 +43,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
           <ResumeOnVisible />
           {children}
         </TooltipProvider>
-        <Toaster position="bottom-right" />
+        {/* Above the player, so that its play button can always be reached. */}
+        <Toaster
+          position="bottom-right"
+          offset={{ bottom: "calc(24px + var(--ws-player-height, 0px))" }}
+          mobileOffset={{ bottom: "calc(16px + var(--ws-player-height, 0px))" }}
+        />
       </QueryClientProvider>
     </ThemeProvider>
   );
