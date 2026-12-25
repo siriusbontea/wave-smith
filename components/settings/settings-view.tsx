@@ -248,7 +248,7 @@ export function SettingsView() {
             Test generation is only for the engine on this computer, so a test never costs money.
           </p>
         ) : onPhone ? (
-          <p className="mt-3 text-sm text-muted-foreground">Test generation runs on your Mac.</p>
+          <p className="mt-3 text-sm text-muted-foreground">Test generation is only on the computer itself.</p>
         ) : (
           <>
             <div className="mt-4 empty:hidden">

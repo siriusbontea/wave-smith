@@ -20,7 +20,7 @@ import { AceStepClient } from "@/lib/engine/acestep";
 import { getConnectionMode, setConnectionMode } from "@/lib/grok/mode";
 import { readGrokApiKey, saveGrokApiKey } from "@/lib/grok/secrets";
 import { authorizeWrite, classifyRequest, isJsonMediaType } from "@/lib/phone/access";
-import { beginPhoneProcess, confirmedTailscaleAddresses, isTailscaleIPv4, isTailscaleIPv6, lanDisplayAddresses, lanOptIn, localTailscaleAddresses, planPhoneBind, setInterfaceSourceForTests, setLanOptIn, setTailscaleRunnerForTests, type NamedInterface } from "@/lib/phone/bind";
+import { beginPhoneProcess, confirmedTailscaleAddresses, isTailscaleIPv4, isTailscaleIPv6, lanDisplayAddresses, lanOptIn, localTailscaleAddresses, planPhoneBind, setInterfaceSourceForTests, setLanOptIn, setTailscaleRunnerForTests, TAILSCALE_KILL_AFTER_MS, type NamedInterface } from "@/lib/phone/bind";
 import { DEVICE_COOKIE_MAX_AGE, PHONE_COOKIE, deviceCookie } from "@/lib/phone/codes";
 import { devOriginAllowed } from "@/lib/phone/dev-origins";
 import { adoptPhoneListenerForTests, gatewayHostAllowed, phoneGatewayError, phoneGatewayListening, resetPairThrottle, setPhoneSyncObserverForTests, startPhoneGateway, stopPhoneGateway, syncPhoneGateway } from "@/lib/phone/gateway";
@@ -777,14 +777,17 @@ setInterval(() => {}, 1000);
     process.env.PATH = `${dir}${path.delimiter}${previous ?? ""}`;
     setTailscaleRunnerForTests(null);
     const started = Date.now();
+    // The same limit on a timer of our own shows how late this computer is, however busy it is.
+    const ownTimer = new Promise<number>((resolve) => setTimeout(() => resolve(Date.now() - started - TAILSCALE_KILL_AFTER_MS), TAILSCALE_KILL_AFTER_MS));
     try {
       const ips = await localTailscaleAddresses({ refresh: true });
       const elapsed = Date.now() - started;
+      const late = Math.max(0, await ownTimer);
       expect(ips).toEqual([]);
       expect(planPhoneBind({ enabled: true, lan: false, tailscale: ips }).listen).toBe(false);
-      expect(elapsed).toBeGreaterThanOrEqual(1_900);
-      // The program never ends by itself, so any end shows that nobody waits for it.
-      expect(elapsed).toBeLessThan(20_000);
+      // It ignores the first signal, so it is given the whole limit (a timer may be a few ms early), and not a second one.
+      expect(elapsed).toBeGreaterThanOrEqual(TAILSCALE_KILL_AFTER_MS - 50);
+      expect(elapsed - late).toBeLessThan(2 * TAILSCALE_KILL_AFTER_MS);
     } finally {
       process.env.PATH = previous;
       spawnSync("pkill", ["-KILL", "-f", bin]);

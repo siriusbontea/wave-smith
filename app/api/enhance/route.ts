@@ -15,8 +15,7 @@ import { hostedEngineInUse } from "@/lib/engine/choice";
 import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { ENGINE_NOT_RUNNING } from "@/lib/engine/types";
 import { isErrorNamed } from "@/lib/error-name";
-import { classifyRequest } from "@/lib/phone/access";
-import { hideFolders } from "@/lib/phone/hide-folders";
+import { textFor } from "@/lib/phone/hide-folders";
 
 export const dynamic = "force-dynamic";
 
@@ -66,6 +65,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: ENGINE_NOT_RUNNING }, { status: 503 });
     }
     const error = err instanceof Error ? err.message : "Enhance failed";
-    return NextResponse.json({ error: classifyRequest(req) === "mac" ? error : hideFolders(error) }, { status: 502 });
+    return NextResponse.json({ error: textFor(req, error) }, { status: 502 });
   }
 }

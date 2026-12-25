@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import { parseArgs, type Flags } from "./args.ts";
 import { doctorChecks, doctorFailed, formatDoctor, type DoctorInput } from "./doctor.ts";
+import { engineIsInstalled } from "./engine-installed.ts";
 import { folderProblem, loadEnv, readEnvFiles } from "./envfile.ts";
 import { inspectGrokBuild } from "./grok-build.ts";
 import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, isOurProcess, isUnprovenLinuxStart, isUnprovenLocalStart } from "./identity.ts";
@@ -15,6 +16,8 @@ import { renderLaunchAgent } from "./launchd.ts";
 import { decideStart, parsePid, portFrom, serializePid, type PidRecord } from "./pid.ts";
 import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath, updateCommands } from "./plans.ts";
 import { setupCommand } from "./setup-command.ts";
+import { setupIsRunning } from "./setup-running.ts";
+import { sizeText, uninstallReport } from "./uninstall-report.ts";
 import { checkoutBlocksUninstall, classifyDelete, deleteClassifyEnv, resolveForDelete } from "./uninstall-guard.ts";
 
 export async function run(argv: readonly string[], io: CliIo): Promise<number> {
@@ -164,14 +167,9 @@ function blockedByUnproven(io: CliIo): boolean {
   return true;
 }
 
-function setupRunning(raw: string | null): boolean {
-  if (!raw) return false;
-  try {
-    const value = JSON.parse(raw) as { running?: unknown };
-    return value.running === true;
-  } catch {
-    return false;
-  }
+function setupRunning(io: CliIo): boolean {
+  const file = `${dataDir(io)}/setup-progress.json`;
+  return setupIsRunning(io.readText(file), io.modifiedAt(file));
 }
 
 function demoMode(io: CliIo): boolean {
@@ -183,9 +181,8 @@ function engineDir(io: CliIo): string {
   return resolveConfiguredDir(io.root, envFiles(io), "ENGINE_DIR", "engine/ACE-Step-1.5", io.env);
 }
 
-/** The program itself. The folder .venv is also there after an installation that was cut short. */
 function engineInstalled(io: CliIo): boolean {
-  return io.exists(`${engineDir(io)}/.venv/bin/acestep-api`);
+  return engineIsInstalled(engineDir(io), (file) => io.exists(file));
 }
 
 /** The same line as in the app. It needs a stopped Wavesmith. */
@@ -203,7 +200,7 @@ function leftToStop(io: CliIo, record: PidRecord | null, port: number): string |
   if (page === "none") return null;
   // The script behind setupPage has said what to do.
   if (page === "unproven") return "";
-  const running = setupRunning(io.readText(`${dataDir(io)}/setup-progress.json`));
+  const running = setupRunning(io);
   return (
     (running
       ? `Wavesmith is being set up, and the setup page is open on port ${port}.\n` +
@@ -257,7 +254,7 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
     }
     const mock = demoMode(io);
     const engineReady = engineInstalled(io);
-    const setupIsRunning = setupRunning(io.readText(`${dataDir(io)}/setup-progress.json`));
+    const setupIsRunning = setupRunning(io);
     // Not a reason to refuse: a hosted engine can only be chosen inside the app.
     if (!mock && !engineReady && !setupIsRunning && !io.hostedEngine()) {
       io.stderr(
@@ -501,8 +498,9 @@ function uninstall(io: CliIo, flags: Flags): number {
   let deleteData = flags.deleteData;
   let deleteWeights = flags.deleteWeights;
   if (!flags.deleteData && !flags.deleteWeights && io.isTty()) {
-    const songs = io.prompt(`Delete your songs in ${dataDir(io)}? [y/N] `);
-    const models = songs === null ? null : io.prompt(`Delete the music engine and its models (about 16 GB, more if you downloaded other models) in ${engineDir(io)}? [y/N] `);
+    const size = (folder: string) => (io.exists(folder) ? sizeText(io.folderBytes(folder)) : "nothing there");
+    const songs = io.prompt(`Delete your songs in ${dataDir(io)} (${size(dataDir(io))})? [y/N] `);
+    const models = songs === null ? null : io.prompt(`Delete the music engine and its models in ${engineDir(io)} (${size(engineDir(io))})? [y/N] `);
     if (songs === null || models === null) {
       io.stderr("There was no answer, so nothing was removed. Run wavesmith uninstall again.\n");
       return 1;
@@ -514,15 +512,18 @@ function uninstall(io: CliIo, flags: Flags): number {
   }
   const stateDir = io.env.WAVESMITH_STATE_DIR?.trim() || io.stateDir;
   const deleteEnv = deleteClassifyEnv({ root: io.root, stateDir, env: io.env, envText: envFiles(io) });
+  const songsFolder = deleteEnv.DATA_DIR ?? `${io.root}/data`;
+  const engineFolder = deleteEnv.ENGINE_DIR ?? `${io.root}/engine/ACE-Step-1.5`;
+  const toolsFolder = `${io.home}/.local/share/wavesmith`;
   const plan = planUninstall({
     root: io.root,
     home: io.home,
     stateDir,
     deleteData,
     deleteWeights,
-    dataDir: deleteEnv.DATA_DIR ?? `${io.root}/data`,
-    engineDir: deleteEnv.ENGINE_DIR ?? `${io.root}/engine/ACE-Step-1.5`,
-    ...(io.platform === "darwin" ? {} : { toolsDir: `${io.home}/.local/share/wavesmith` }),
+    dataDir: songsFolder,
+    engineDir: engineFolder,
+    ...(io.platform === "darwin" ? {} : { toolsDir: toolsFolder }),
     inspect: {
       realpath: (target) => resolveForDelete(target),
       isSymlink: (target) => fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false,
@@ -532,6 +533,7 @@ function uninstall(io: CliIo, flags: Flags): number {
   let refused = plan.refused.length;
   for (const message of plan.refused) io.stderr(`${message}\n`);
   for (const note of plan.notes) io.stdout(`${note}\n`);
+  const gone: string[] = [];
   const planned = [...plan.remove, ...plan.unlink.map((item) => item.link)];
   const emptied = plan.removeEmpty.map((folder) => ({ folder, verdict: classifyDelete(folder, { home: io.home, root: io.root, env: deleteEnv }) }));
   for (const target of planned) {
@@ -541,7 +543,11 @@ function uninstall(io: CliIo, flags: Flags): number {
       refused += 1;
       continue;
     }
+    const was = io.exists(target);
+    if (was && target === resolveForDelete(songsFolder)) io.stdout(`Deleting your songs in ${target}. This can take a while.\n`);
+    if (was && target === resolveForDelete(engineFolder)) io.stdout(`Deleting the music engine and its models in ${target}. This can take a while.\n`);
     io.remove(target);
+    if (was && !io.exists(target)) gone.push(target);
   }
   for (const { folder, verdict } of emptied) {
     if (!verdict.ok) {
@@ -558,25 +564,44 @@ function uninstall(io: CliIo, flags: Flags): number {
     const text = io.readText(file);
     if (!text || !text.includes("# Wavesmith")) continue;
     io.writeText(file, stripWavesmithPath(text));
+    gone.push(file);
   }
+  const places: [words: string, place: string][] = [
+    ["The wavesmith command", `${io.home}/.local/bin/wavesmith`],
+    ["The menu bar app", `${io.home}/Applications/Wavesmith.app`],
+    ["The login item", plistPath],
+    ["Its log and its notes on running programs", stateDir],
+    ["The Node, pnpm and uv that the installer downloaded", toolsFolder],
+    ["Your songs, the library and the keys saved in Settings", songsFolder],
+    ["The music engine and its models", engineFolder],
+    ...profiles.map((name): [string, string] => ["The two lines for the wavesmith command", `${io.home}/${name}`]),
+  ];
+  const isIn = (target: string, place: string) =>
+    [place, resolveForDelete(place)].some((folder) => target === folder || target.startsWith(`${folder}/`));
+  const removed = places
+    .filter(([words, place]) => gone.some((target) => isIn(target, place)) && !(loginItemLeft && words === "The login item"))
+    // One of these folders can be inside another. Then its own words are enough.
+    .filter(([, place]) => gone.some((target) => isIn(target, place) && !places.some(([, other]) => other !== place && other.startsWith(`${place}/`) && isIn(target, other))))
+    .map(([words, place]) => `${words}: ${place}`);
+  io.stdout(
+    uninstallReport({
+      platform: io.platform,
+      home: io.home,
+      root: io.root,
+      dataDir: songsFolder,
+      engineDir: engineFolder,
+      removed,
+      exists: (target) => io.exists(target),
+      bytes: (target) => io.folderBytes(target),
+      mayDelete: (target) => target === io.root || classifyDelete(target, { home: io.home, root: io.root, env: deleteEnv }).ok,
+    }),
+  );
   if (loginItemLeft) io.stderr(LOGIN_ITEM_LEFT);
   if (refused > 0) {
     io.stderr("Uninstall did not delete those folders.\n");
     return 1;
   }
-  if (loginItemLeft) return 1;
-  io.stdout(
-    io.platform === "darwin"
-      ? "Wavesmith is removed from the menu bar, the login item, and ~/.local/bin.\n"
-      : "The wavesmith command, its log, and the Node, pnpm and uv that the installer downloaded are removed.\n",
-  );
-  if (!deleteData && !deleteWeights) {
-    io.stdout("The Wavesmith folder stays, so your songs, .env, and downloaded models stay.\n");
-  } else {
-    io.stdout("The Wavesmith folder stays. .env stays.\n");
-  }
-  io.stdout(`Kept: ${plan.keep.join(", ")}\n`);
-  return 0;
+  return loginItemLeft ? 1 : 0;
 }
 
 function listFolder(folder: string): string[] {

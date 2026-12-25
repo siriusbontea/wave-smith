@@ -6,6 +6,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { engineIsInstalled } from "./engine-installed.ts";
 import { childEnv, readEnvFiles } from "./envfile.ts";
 import { readProcessIdentity } from "./identity.ts";
 import { lockDir, releaseLock } from "./lock.ts";
@@ -99,7 +100,7 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
 
   const engineDir = path.resolve(root, env.ENGINE_DIR || "engine/ACE-Step-1.5");
   const skipEngine =
-    process.env.WAVESMITH_SKIP_ENGINE === "1" || env.MOCK_ENGINE === "1" || !fs.existsSync(path.join(engineDir, ".venv"));
+    process.env.WAVESMITH_SKIP_ENGINE === "1" || env.MOCK_ENGINE === "1" || !engineIsInstalled(engineDir);
   let enginePid: number | null = null;
   if (!skipEngine) {
     const engine: ChildProcess = spawn("uv", ["run", "acestep-api", "--host", "127.0.0.1", "--port", "8001"], {

@@ -50,6 +50,9 @@ export function realIo(): CliIo {
     stateDir,
     uid: typeof process.getuid === "function" ? process.getuid() : 0,
     readText,
+    modifiedAt(file) {
+      return fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? null;
+    },
     writeText(file, data) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, data);
@@ -76,6 +79,13 @@ export function realIo(): CliIo {
     },
     exists(file) {
       return fs.existsSync(file);
+    },
+    folderBytes(folder) {
+      if (!fs.existsSync(folder)) return null;
+      // A trailing slash, because the folder can be a link to another disk. Ends with 1 when a part can't be read.
+      const measured = spawnSync("du", ["-sk", `${folder}/`], { encoding: "utf8", timeout: MEASURE_LIMIT_MS, stdio: ["ignore", "pipe", "ignore"] });
+      const kb = measured.status === 0 ? Number.parseInt(measured.stdout, 10) : Number.NaN;
+      return Number.isFinite(kb) ? kb * 1024 : null;
     },
     pidAlive(pid) {
       try {
@@ -249,6 +259,9 @@ export function realIo(): CliIo {
     },
   };
 }
+
+/** Many small files on a slow disk take long to add up. The size is a help, not a condition. */
+const MEASURE_LIMIT_MS = 30_000;
 
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

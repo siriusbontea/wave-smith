@@ -353,7 +353,7 @@ it("a missing file for timing lyrics is said with who can fix it", async () => {
   vi.spyOn(fs, "existsSync").mockImplementation((file) => !String(file).endsWith("align_lyrics.py") && real(file));
   try {
     await expect(alignLyrics({ audioAbs: "/none", lyrics: "x", language: "en", durationS: 1 })).rejects.toThrow(
-      /^Timing lyrics needs a setup step that is not finished\. Ask whoever set up Wavesmith\. A file of Wavesmith itself is missing/,
+      /^Timing lyrics needs a tool that is not installed\. On the computer, stop Wavesmith and run its installer again\. The Guide shows how\. A file of Wavesmith itself is missing/,
     );
   } finally {
     env.MOCK_ENGINE = mock;

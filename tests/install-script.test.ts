@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NODE_MIN } from "../cli/doctor.ts";
+import { WEIGHT_FILES } from "../cli/weights.ts";
 import { waitFor } from "./wait";
 
 const root = process.cwd();
@@ -18,6 +19,28 @@ function bash(script: string, home: string) {
     encoding: "utf8",
     env: { ...process.env, HOME: home },
   });
+}
+
+/** A run that no terminal belongs to, as from a program: opening /dev/tty then fails. `detached` works here, but has no type. */
+const withoutTerminal = { detached: true } as object;
+
+/** Runs a command line in a real terminal. Each answer is typed when its question is on screen. */
+async function inTerminal(command: string, env: Record<string, string>, answers: [question: string, answer: string][]) {
+  const args = process.platform === "darwin" ? ["-q", "/dev/null", "/bin/bash", "-c", command] : ["-qec", command, "/dev/null"];
+  // script wants a pipe, and Node gives a socket. cat ends when nothing more is typed.
+  const child = spawn("/bin/sh", ["-c", '/bin/cat | { script "$@"; echo "ended with $?."; }', "-", ...args], { env: env as unknown as NodeJS.ProcessEnv });
+  const left = [...answers];
+  let text = "";
+  const heard = (chunk: Buffer) => {
+    text += chunk.toString("utf8");
+    while (left[0] && text.includes(left[0][0])) child.stdin.write(`${left.shift()![1]}\n`);
+    if (/^ended with \d+\.$/m.test(text)) child.stdin.end();
+  };
+  child.stdout.on("data", heard);
+  child.stderr.on("data", heard);
+  await new Promise((resolve) => child.once("close", resolve));
+  const status = Number(/^ended with (\d+)\.$/m.exec(text)?.[1] ?? -1);
+  return { status, text: text.replaceAll("\r", ""), unasked: left.length };
 }
 
 describe("install.sh", () => {
@@ -228,8 +251,17 @@ describe("which Node", () => {
 });
 
 describe("install.sh on Linux, with every other program replaced by a stand-in", () => {
+  interface Run {
+    system?: "Linux" | "Darwin";
+    args?: string[];
+    /** Makes files in the temporary home first. */
+    setUp?: (home: string) => void;
+    /** Runs it in a terminal, and types these. Without it there is no terminal at all. */
+    answers?: [question: string, answer: string][];
+  }
+
   /** Only these programs exist. It is piped, as with curl, so its folder is inside the temporary home. */
-  function installOnLinux(programs: Record<string, string>, extra: (home: string) => Record<string, string> = () => ({})) {
+  async function install(programs: Record<string, string>, extra: (home: string) => Record<string, string> = () => ({}), { system = "Linux", args = ["--demo"], setUp, answers }: Run = {}) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ws linux "));
     const bin = path.join(home, "bin");
     fs.mkdirSync(bin);
@@ -237,53 +269,298 @@ describe("install.sh on Linux, with every other program replaced by a stand-in",
       const real = ["/bin", "/usr/bin"].map((dir) => path.join(dir, name)).find((file) => fs.existsSync(file));
       if (real) fs.symlinkSync(real, path.join(bin, name));
     }
-    for (const [name, body] of Object.entries({ uname: 'if [ "$1" = -m ]; then echo x86_64; else echo Linux; fi', ...programs })) {
+    for (const [name, body] of Object.entries({ uname: `if [ "$1" = -m ]; then echo x86_64; else echo ${system}; fi`, ...programs })) {
       fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     }
-    const run = spawnSync("/bin/bash", ["-s", "--", "--demo"], {
-      input: fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8"),
-      encoding: "utf8",
-      env: { HOME: home, PATH: bin, ...extra(home) } as unknown as NodeJS.ProcessEnv,
-    });
-    const left = fs.readdirSync(home, { recursive: true, encoding: "utf8" }).filter((name) => name !== "bin" && !name.startsWith("bin/"));
+    setUp?.(home);
+    const before = new Set(fs.readdirSync(home, { recursive: true, encoding: "utf8" }));
+    const env = { HOME: home, PATH: bin, ...extra(home) };
+    const file = path.join(root, "scripts/install.sh");
+    let run: { status: number | null; text: string; unasked?: number };
+    if (answers) {
+      run = await inTerminal(`PATH='${bin}'; /bin/cat '${file}' | /bin/bash -s -- ${args.join(" ")}`, { ...env, PATH: "/usr/bin:/bin" }, answers);
+    } else {
+      const ran = spawnSync("/bin/bash", ["-s", "--", ...args], {
+        ...withoutTerminal,
+        input: fs.readFileSync(file, "utf8"),
+        encoding: "utf8",
+        env: env as unknown as NodeJS.ProcessEnv,
+      });
+      run = { status: ran.status, text: ran.stdout + ran.stderr };
+    }
+    const left = fs.readdirSync(home, { recursive: true, encoding: "utf8" }).filter((name) => !before.has(name));
+    const read = (name: string) => (left.includes(name) ? fs.readFileSync(path.join(home, name), "utf8") : null);
+    const progress = read("other/songs/setup-progress.json");
     fs.rmSync(home, { recursive: true, force: true });
-    return { status: run.status, text: run.stdout + run.stderr, left };
+    return { ...run, left, progress };
   }
 
-  it("names the exact line when it may not install packages, and changes nothing", () => {
-    const refused = installOnLinux({ "apt-get": "echo ran; exit 1", sudo: "exit 1" });
+  it("names the exact line when it may not install packages, and changes nothing", async () => {
+    const refused = await install({ "apt-get": "echo ran; exit 1", sudo: "exit 1" });
     expect(refused.status).toBe(1);
     expect(refused.text).toContain("\n     sudo apt-get update && sudo apt-get install -y curl ca-certificates git\n");
     expect(refused.text).not.toContain("ran");
     expect(refused.left).toEqual([]);
-    const other = installOnLinux({});
+    const other = await install({});
     expect(other.status).toBe(1);
     expect(other.text).toContain("Install them with your system's package manager");
     expect(other.left).toEqual([]);
   });
 
-  it("refuses a kept folder inside the folders of its own, and a copy in them, before it changes anything", () => {
+  it("refuses a kept folder inside the folders of its own, and a copy in them, before it changes anything", async () => {
     const own = [".local/share/wavesmith", ".local/share/wavesmith/data", ".local/state/wavesmith/x"];
     for (const [key, place] of [...own.map((dir) => ["DATA_DIR", dir]), ["ENGINE_DIR", own[1]], ["WAVESMITH_HOME", own[1]]] as [string, string][]) {
-      const refused = installOnLinux({ curl: "echo ran", git: "echo ran" }, (home) => ({ [key]: path.join(home, place) }));
+      const refused = await install({ curl: "echo ran", git: "echo ran" }, (home) => ({ [key]: path.join(home, place) }));
       expect(refused.status, `${key} ${place}`).toBe(1);
-      expect(refused.text, `${key} ${place}`).toContain("That folder is for the tools and the log of Wavesmith, and uninstall removes it.");
+      expect(refused.text, `${key} ${place}`).toContain("That folder is for the tools and the log of Wavesmith, and uninstall removes Wavesmith's own files in it.");
       expect(refused.text).not.toContain("ran");
       expect(refused.left).toEqual([]);
     }
   });
 
-  it("does not use a download whose checksum is wrong, and leaves none of it", () => {
+  it("does not use a download whose checksum is wrong, and leaves none of it", async () => {
     const curl = `for last; do :; done
 while [ "$1" != -o ]; do shift; done
 case "$last" in
   */SHASUMS256.txt) echo "${"0".repeat(64)}  node-v22.24.0-linux-x64.tar.gz" >"$2" ;;
   *) echo not-node >"$2" ;;
 esac`;
-    const bad = installOnLinux({ curl, git: "exit 0", sha256sum: `echo "${"1".repeat(64)}  -"` });
+    const bad = await install({ curl, git: "exit 0", sha256sum: `echo "${"1".repeat(64)}  -"` });
     expect(bad.status).toBe(1);
     expect(bad.text).toContain("A download was damaged or changed on the way (node-v22.24.0-linux-x64.tar.gz), so it was not used.");
     expect(bad.left.filter((name) => /node|download/.test(name))).toEqual([]);
+  });
+
+  it.each(["Darwin", "Linux"] as const)("refuses while Wavesmith is running, before it changes anything, and goes on after a stop (%s)", async (system) => {
+    const ran = 'echo "$0 ran"; exit 1';
+    const attempt = (said: string) =>
+      install({ brew: ran, git: ran, curl: ran, "apt-get": ran, sudo: ran }, (home) => ({ WAVESMITH_HOME: path.join(home, "Wavesmith") }), {
+        system,
+        setUp: (home) => {
+          for (const dir of ["scripts", "node_modules"]) fs.mkdirSync(path.join(home, "Wavesmith", dir), { recursive: true });
+          fs.writeFileSync(path.join(home, "Wavesmith/scripts/wavesmith"), `#!/bin/sh\n[ "$1" = status ] && echo '${said}'\n`, { mode: 0o755 });
+        },
+      });
+    for (const said of ["Wavesmith is running.", "Wavesmith may still be running."]) {
+      const refused = await attempt(said);
+      expect(refused.status).toBe(1);
+      expect(refused.text).toContain("Wavesmith is running. Type wavesmith stop, then run the installer again.");
+      expect(refused.text).not.toMatch(/ ran|==>|browser/);
+      expect(refused.left).toEqual([]);
+    }
+    if (system === "Linux") expect((await attempt("Wavesmith is not running.")).text).toContain("==> Checking the programs");
+  }, 30_000);
+
+  it("on Linux says that the engine was never run there, and asks first when there is a terminal", async () => {
+    const git = "exit 0";
+    const notice = "Nobody has run the music engine on Linux yet.";
+    const question = "Download the music engine now? [y/N]";
+    const goesOn = "These programs are missing: ";
+    // The programs that are missing end each run here. Nothing is downloaded.
+    const silent = await install({ git }, undefined, { args: [] });
+    expect(silent.text).toContain(notice);
+    expect(silent.text).toContain("run the installer with --demo");
+    expect(silent.text).not.toContain(question);
+    expect(silent.text.indexOf(goesOn)).toBeGreaterThan(silent.text.indexOf(notice));
+    for (const answer of ["n", "", "what"]) {
+      const no = await install({ git }, undefined, { args: [], answers: [[question, answer]] });
+      expect(no, answer).toMatchObject({ status: 1, unasked: 0, left: [] });
+      expect(no.text, answer).toContain("Nothing was downloaded, and nothing was changed.");
+      expect(no.text, answer).not.toContain(goesOn);
+    }
+    const yes = await install({ git }, undefined, { args: [], answers: [[question, "y"]] });
+    expect(yes.unasked).toBe(0);
+    expect(yes.text).toContain(goesOn);
+    const demo = await install({ git });
+    expect(demo.text).not.toContain(notice);
+    // With the models on disk nothing large is left to decide.
+    const there = await install({ git }, undefined, {
+      args: [],
+      setUp: (home) => {
+        for (const model of ["acestep-v15-turbo", "acestep-v15-base"]) {
+          const dir = path.join(home, "Wavesmith/engine/ACE-Step-1.5/checkpoints", model);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, "model.safetensors"), "");
+        }
+      },
+    });
+    expect(there.text).toContain(goesOn);
+    expect(there.text).not.toContain(notice);
+  }, 60_000);
+
+  it("custom folders in .env: the models are looked up there, the space on that disk, and the setup note is written there", async () => {
+    const attempt = (withModels: boolean) =>
+      install(
+        {
+          ...Object.fromEntries(["curl", "ffmpeg", "ffprobe", "git", "chmod", "sleep", "seq", "uv"].map((name) => [name, "exit 0"])),
+          // 10 GB free on the disk of the engine, 4 GB everywhere else.
+          df: 'for last; do :; done; case "$last" in */other*) free=10485760 ;; *) free=4194304 ;; esac\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "/dev/x 9 9 $free 5% /"',
+        },
+        undefined,
+        {
+          args: [],
+          setUp: (home) => {
+            const put = (name: string, text = "", mode = 0o755) => {
+              fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+              fs.writeFileSync(path.join(home, name), text, { mode });
+            };
+            fs.symlinkSync(process.execPath, path.join(home, "bin/node"));
+            const version = /PNPM_VERSION="([\d.]+)"/.exec(fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8"))![1];
+            put(`.local/share/wavesmith/pnpm-${version}/bin/pnpm.mjs`, "#!/bin/sh\nexit 0\n");
+            put("Wavesmith/package.json", '{\n  "name": "wavesmith"\n}\n');
+            fs.cpSync(path.join(root, "cli"), path.join(home, "Wavesmith/cli"), { recursive: true });
+            put("Wavesmith/node_modules/better-sqlite3/index.js", "module.exports = function () {};");
+            put("Wavesmith/scripts/wavesmith", "#!/bin/sh\necho Wavesmith is not running.\n");
+            // The setup page does not open, and setup itself ends the run.
+            for (const name of ["setup-ui.sh", "setup.sh"]) put(`Wavesmith/scripts/${name}`, "#!/bin/sh\nexit 3\n");
+            for (const name of ["install.sh", "wavesmith-login.sh", "build-mac-app.sh", "mark-setup-stopped.sh"]) put(`Wavesmith/scripts/${name}`);
+            put("Wavesmith/.env", `ENGINE_DIR=${home}/other/engine\nDATA_DIR="${home}/other/songs"\n`);
+            fs.mkdirSync(path.join(home, "other"));
+            if (withModels) {
+              for (const model of ["acestep-v15-turbo", "acestep-v15-base"]) put(`other/engine/checkpoints/${model}/model.safetensors`);
+            }
+          },
+        },
+      );
+    const first = await attempt(false);
+    expect(first.status).toBe(1);
+    expect(first.text).toContain("Nobody has run the music engine on Linux yet.");
+    expect(first.text).toMatch(/has about 10 GB free in \S.*\/other\. Wavesmith needs about 25 GB\./);
+    expect(first.progress).toBeNull();
+    const again = await attempt(true);
+    expect(again.text).not.toContain("Nobody has run the music engine");
+    expect(again.status, again.text).toBe(3);
+    expect(again.text).toContain("About 4 GB free\n   About 10 GB free\n");
+    expect(JSON.parse(again.progress ?? "null")).toMatchObject({ running: true, message: "Installing the music engine. The first download is about 15 GB of models, in two parts." });
+    expect(again.left.filter((name) => name.startsWith("Wavesmith/data"))).toEqual([]);
+  }, 60_000);
+});
+
+describe("install.sh on a Mac without Homebrew, with stand-ins for sudo, brew, id and curl", () => {
+  const source = fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8");
+  const places = "BREW_PLACES=(/opt/homebrew/bin/brew /usr/local/bin/brew)";
+  const block = source.slice(source.indexOf("# WAVESMITH_BREW_BEGIN"), source.indexOf("# WAVESMITH_BREW_END"));
+  const OWN_LINE = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/7986efac25016e41eed7e471666140c06f9d97cf/install.sh)"';
+
+  /**
+   * The installer's own functions, piped into bash as with curl. This Mac may have a real Homebrew, so the
+   * place where they look for one is replaced. `password`: what the person types at each question.
+   */
+  async function getHomebrew({ admin = true, password, brew = "missing", homebrew = "works" }: { admin?: boolean; password?: string[]; brew?: "missing" | "on PATH" | "in its place"; homebrew?: "works" | "fails" | "no download" }) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ws brew "));
+    const bin = path.join(home, "bin");
+    const calls = path.join(home, "calls");
+    const program = (dir: string, name: string, body: string) => {
+      fs.mkdirSync(path.join(home, dir), { recursive: true });
+      fs.writeFileSync(path.join(home, dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    };
+    fs.writeFileSync(calls, "");
+    // Like sudo: -n never asks. A password is asked for three times, and then remembered until -k.
+    program(
+      "bin",
+      "sudo",
+      `echo "sudo $*" >>'${calls}'
+case "$1" in
+  -n) [ -f '${home}/remembered' ]; exit ;;
+  -k) rm -f '${home}/remembered'; exit 0 ;;
+esac
+for try in 1 2 3; do
+  printf 'Password %s:' $try
+  IFS= read -r typed || exit 1
+  if [ "$typed" = right ]; then : >'${home}/remembered'; exit 0; fi
+  echo 'Sorry, try again.'
+done
+exit 1`,
+    );
+    program("bin", "id", `echo "staff everyone${admin ? " admin" : " _lpadmin"}"`);
+    // What it downloads: an installer that, like Homebrew's, needs sudo without a question.
+    program(
+      "bin",
+      "curl",
+      homebrew === "no download"
+        ? "exit 6"
+        : `echo 'echo "homebrew NONINTERACTIVE=$NONINTERACTIVE" >>"${calls}"; sudo -n true || { echo "Insufficient permissions"; exit 1; }'
+${homebrew === "fails" ? "echo 'exit 4'" : `echo 'mkdir -p "${home}/brewed"; cp "${home}/brew-program" "${home}/brewed/brew"'`}`,
+    );
+    program(".", "brew-program", `echo "export PATH='${home}/brewed:$PATH'"`);
+    if (brew === "on PATH") program("bin", "brew", "exit 0");
+    if (brew === "in its place") program("brewed", "brew", `echo "export PATH='${home}/brewed:$PATH'"`);
+    const script = path.join(home, "script");
+    fs.writeFileSync(
+      script,
+      `set -euo pipefail\n${block.replace(places, `BREW_PLACES=('${home}/brewed/brew')`)}\nif ! find_brew; then install_brew || exit 1; fi\necho "went on with $(command -v brew)"\n`,
+    );
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+    try {
+      let run: { status: number | null; text: string; unasked?: number };
+      if (password) {
+        run = await inTerminal(`/bin/cat '${script}' | /bin/bash -s`, env, password.map((typed, i) => [`Password ${i + 1}:`, typed]));
+      } else {
+        const ran = spawnSync("/bin/bash", ["-s"], { ...withoutTerminal, input: fs.readFileSync(script), encoding: "utf8", env: env as unknown as NodeJS.ProcessEnv });
+        run = { status: ran.status, text: ran.stdout + ran.stderr };
+      }
+      return { ...run, home, calls: fs.readFileSync(calls, "utf8").trim().split("\n").filter(Boolean), remembered: fs.existsSync(path.join(home, "remembered")) };
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it("without Homebrew, piped in a terminal: says why, asks there, and forgets the password afterwards", async () => {
+    expect(block).toContain(places);
+    expect(source).toContain("if ! find_brew; then\n      step \"Installing Homebrew from the official installer\"\n      install_brew || exit 1\n    fi\n");
+    const run = await getHomebrew({ password: ["right"] });
+    expect(run.status, run.text).toBe(0);
+    expect(run.text.indexOf("macOS needs your password")).toBeGreaterThan(-1);
+    expect(run.text.indexOf("macOS needs your password")).toBeLessThan(run.text.indexOf("Password 1:"));
+    expect(run.text).toContain(`went on with ${run.home}/brewed/brew`);
+    expect(run.calls).toEqual(["sudo -n true", "sudo -v", "homebrew NONINTERACTIVE=1", "sudo -n true", "sudo -k"]);
+    expect(run.remembered).toBe(false);
+  });
+
+  it("without Homebrew and without a terminal: names Homebrew's own line, and starts nothing", async () => {
+    const run = await getHomebrew({});
+    expect(run.status).toBe(1);
+    expect(run.text).toContain(`\n     ${OWN_LINE}\n`);
+    expect(run.text).toContain("Then run the Wavesmith installer again.\nNothing was changed.");
+    expect(run.calls).toEqual(["sudo -n true"]);
+  });
+
+  it("without Homebrew, and not an administrator: says so, and asks for no password", async () => {
+    for (const password of [undefined, ["right"]]) {
+      const run = await getHomebrew({ admin: false, password });
+      expect(run.status).toBe(1);
+      expect(run.text).toContain("only an administrator can install it. This account is not one.");
+      expect(run.text).not.toContain("Password");
+      expect(run.calls).toEqual(["sudo -n true"]);
+    }
+  });
+
+  it("without Homebrew, and a wrong password: installs nothing, and says how to go on", async () => {
+    const run = await getHomebrew({ password: ["wrong", "wrong", "wrong"] });
+    expect(run).toMatchObject({ status: 1, unasked: 0 });
+    expect(run.text).toContain("macOS did not accept a password, so Homebrew was not installed. Nothing was changed.");
+    expect(run.text).toContain(OWN_LINE);
+    expect(run.calls).toEqual(["sudo -n true", "sudo -v"]);
+    const second = await getHomebrew({ password: ["wrong", "right"] });
+    expect(second.status).toBe(0);
+  });
+
+  it("without Homebrew, when its installer fails or cannot be downloaded: stops, and forgets the password", async () => {
+    const failed = await getHomebrew({ password: ["right"], homebrew: "fails" });
+    expect(failed).toMatchObject({ status: 1, remembered: false });
+    expect(failed.text).toContain("Homebrew could not be installed. The lines above say why.");
+    const offline = await getHomebrew({ password: ["right"], homebrew: "no download" });
+    expect(offline).toMatchObject({ status: 1, remembered: false });
+    expect(offline.text).toContain("Could not download Homebrew's installer.");
+  });
+
+  it("with Homebrew there, nothing is asked and sudo is not touched", async () => {
+    for (const brew of ["on PATH", "in its place"] as const) {
+      const run = await getHomebrew({ brew });
+      expect(run.status, run.text).toBe(0);
+      expect(run.text).toMatch(/^went on with /);
+      expect(run.calls).toEqual([]);
+    }
   });
 });
 
@@ -355,19 +632,45 @@ describe("no usage reports from Next.js", () => {
 describe("setup.sh: progress of a download", () => {
   const source = fs.readFileSync(path.join(root, "scripts/setup.sh"), "utf8");
   const block = source.slice(source.indexOf("# WAVESMITH_PROGRESS_BEGIN"), source.indexOf("# WAVESMITH_PROGRESS_END"));
-  const progress = (...numbers: number[]) =>
-    spawnSync("bash", ["-uc", `${block}\ndownload_progress "$@"`, "-", ...numbers.map(String)], { encoding: "utf8" }).stdout.trim();
+  const sh = (script: string, ...args: string[]) => spawnSync("bash", ["-uc", `${block}\n${script}`, "-", ...args], { encoding: "utf8" }).stdout.trim();
+  const progress = (...numbers: number[]) => sh('download_progress "$@"', ...numbers.map(String));
   const GB = 1_000_000_000;
 
-  it("counts only this download, and gives no time before enough has arrived", () => {
+  it("is the share of this part, and gives no time before enough has arrived", () => {
     expect(progress(0, 0, 10 * GB, 0)).toBe("0 null");
     expect(progress(0, 5 * GB, 10 * GB, 300)).toBe("50 300");
-    // The second model, with 10 GB of the first beside it. It said 67% and "2 hours 34 minutes" here.
-    expect(progress(10 * GB, 10 * GB + 9_000_000, 15 * GB, 30)).toBe("0 null");
-    expect(progress(10 * GB, 12 * GB, 15 * GB, 100)).toBe("40 150");
-    expect(progress(10 * GB, 16 * GB, 15 * GB, 100)).toBe("99 null");
-    // Bigger at the start than expected at the end: no division by zero.
-    expect(progress(16 * GB, 16 * GB, 15 * GB, 5)).toBe("0 null");
+    expect(progress(0, 9_000_000, 5 * GB, 30)).toBe("0 null");
+    // Goes on after a stop with 2 of 5 GB there. The time comes from what arrived since.
+    expect(progress(2 * GB, 2 * GB, 5 * GB, 0)).toBe("40 null");
+    expect(progress(2 * GB, 3 * GB, 5 * GB, 100)).toBe("60 200");
+    // More than expected: never 100% before it is done, and no time below zero.
+    expect(progress(0, 6 * GB, 5 * GB, 100)).toBe("99 null");
+    expect(progress(6 * GB, 6 * GB, 5 * GB, 5)).toBe("99 null");
+  });
+
+  it("measures only the folders of the part, so the second starts at its own beginning whatever else is there", () => {
+    const checkpoints = fs.mkdtempSync(path.join(os.tmpdir(), "ws parts "));
+    const put = (name: string, mb: number) => {
+      fs.mkdirSync(path.dirname(path.join(checkpoints, name)), { recursive: true });
+      fs.writeFileSync(path.join(checkpoints, name), Buffer.alloc(mb * 1024 * 1024, 1));
+    };
+    const mb = (part: string) => Math.round(Number(sh(`part_bytes "$1" "\${${part}[@]}"`, checkpoints)) / 1024 / 1024);
+    try {
+      expect([mb("PART_1"), mb("PART_2")]).toEqual([0, 0]);
+      put("acestep-v15-turbo/model.safetensors", 3);
+      put("vae/model.safetensors", 1);
+      put(".cache/huggingface/x.incomplete", 2);
+      // Another planning model, chosen in Settings.
+      put("acestep-5Hz-lm-4B/model.safetensors", 4);
+      expect([mb("PART_1"), mb("PART_2")]).toEqual([6, 0]);
+      put("acestep-v15-base/.cache/huggingface/x.incomplete", 2);
+      expect([mb("PART_1"), mb("PART_2")]).toEqual([6, 2]);
+    } finally {
+      fs.rmSync(checkpoints, { recursive: true, force: true });
+    }
+    // The parts are what setup.sh checks for and downloads, and their sizes are the ones the texts give.
+    for (const file of WEIGHT_FILES) expect(sh('printf "%s\\n" "${PART_1[@]}"').split("\n")).toContain(file.split("/")[0]);
+    expect(sh('echo "$PART_1_BYTES $PART_2_BYTES"').split(" ").map((size) => Math.round(Number(size) / GB))).toEqual([10, 5]);
   });
 
   it("the page does not stay at the last download while the tools are installed", () => {

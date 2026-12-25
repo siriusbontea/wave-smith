@@ -6,15 +6,15 @@
  * matches, and in engine/.venv it meets a link that points outside and stops
  * the build. `turbopackIgnore` keeps it out.
  */
-import fs from "node:fs";
 import path from "node:path";
+import { engineIsInstalled } from "@/cli/engine-installed";
 import { env } from "@/lib/env";
 
 export function enginePath(...parts: string[]): string {
   return path.resolve(/*turbopackIgnore: true*/ env.ENGINE_DIR, ...parts);
 }
 
-/** Installed means its Python environment exists, as in scripts/start.sh. */
+/** The same rule as in the wavesmith command. */
 export function engineInstalled(): boolean {
-  return fs.existsSync(/*turbopackIgnore: true*/ enginePath(".venv"));
+  return engineIsInstalled(enginePath());
 }

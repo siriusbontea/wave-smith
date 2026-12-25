@@ -8,7 +8,11 @@
 import os from "node:os";
 import { enginePath } from "@/lib/engine/paths";
 import { env } from "@/lib/env";
+import { classifyRequest } from "@/lib/phone/access";
 import { setupCommand } from "@/lib/setup/setup-command";
+
+/** What is left after the known folders: temporary files, other disks, a link's real place. */
+const ANY_FOLDER = /\/(?:Users|Volumes|home|root|private|var|tmp|mnt|media|opt)\/[^\s'"`,;:)]*/g;
 
 export function hideFolders(text: string): string {
   const folders: [string, string][] = [
@@ -25,5 +29,11 @@ export function hideFolders(text: string): string {
     .reduce(
       (out, [folder, name]) => out.replaceAll(folder, name),
       text.replaceAll(setupCommand(), "./scripts/install.sh (on the computer, in Wavesmith's folder)"),
-    );
+    )
+    .replace(ANY_FOLDER, "a folder of the computer");
+}
+
+/** A message as this caller may see it: only the computer itself is told its folders. */
+export function textFor(req: Request, text: string): string {
+  return classifyRequest(req) === "mac" ? text : hideFolders(text);
 }

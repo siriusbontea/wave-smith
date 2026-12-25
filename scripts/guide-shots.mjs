@@ -3,9 +3,8 @@
  * scripts/guide-shots.mjs — takes every picture in the Guide (app/guide).
  *
  *   wavesmith stop               if Wavesmith runs from this folder
- *   MOCK_ENGINE=1 pnpm build     once, and again after a screen has changed
+ *   pnpm build                   once, and again after a screen has changed
  *   pnpm guide:shots
- *   pnpm build                   before you use this folder with the real engine
  *
  * Starts its own copy of the built app in demo mode on 127.0.0.1:3190, with a
  * new library in a temporary folder (TMPDIR), and removes both at the end. It
@@ -13,9 +12,7 @@
  * again at any time. The pictures in public/guide are replaced only after all
  * of them were taken. PLAYWRIGHT_BROWSERS_PATH is respected.
  *
- * The build has to be a demo one because the line under the title on Create is
- * fixed when the app is built. It replaces the build a running Wavesmith is
- * using, so stop that first, and build normally afterwards.
+ * A build replaces the one a running Wavesmith is using, so stop that first.
  *
  * What is made up here, so that nothing about this computer is in a picture:
  * the songs (put in through the app's own library import), the setup progress,
@@ -46,7 +43,7 @@ const NOW = Date.UTC(2026, 11, 20, 18, 0);
 
 // ── The app ─────────────────────────────────────────────────────────────────
 
-if (!fs.existsSync(path.join(ROOT, ".next", "BUILD_ID"))) fail("There is no build. Run: MOCK_ENGINE=1 pnpm build");
+if (!fs.existsSync(path.join(ROOT, ".next", "BUILD_ID"))) fail("There is no build. Run: pnpm build");
 if (!(await portIsFree())) fail(`Something is already using port ${PORT}. Stop it, then run this again.`);
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-guide-"));
@@ -263,8 +260,8 @@ async function playersReady(players, count) {
 let browser;
 try {
   await waitForApp();
-  if (!(await (await fetch(BASE)).text()).includes("Demo mode plays a short sample clip")) {
-    throw new Error("This build was not made for demo mode. Run: MOCK_ENGINE=1 pnpm build");
+  if ((await (await fetch(`${BASE}/api/health`)).json()).mockEngine !== true) {
+    throw new Error("The app did not start in demo mode.");
   }
   await fillLibrary();
   console.log("Taking the Guide's pictures in demo mode");
@@ -294,7 +291,7 @@ try {
     const progress = path.join(dataDir, "setup-progress.json");
     fs.writeFileSync(
       progress,
-      JSON.stringify({ running: true, phase: "weights", percent: 42, etaSeconds: 900, message: "Downloading the music models" }),
+      JSON.stringify({ running: true, phase: "weights", percent: 42, etaSeconds: 900, message: "Downloading the music models, part 1 of 2 (10 of 15 GB, one time)" }),
     );
     await open(page, "/", page.getByTestId("setup-this-computer"));
     await shoot(page, "setup", [page.getByText("Setup", { exact: true }), page.getByRole("status"), page.getByTestId("setup-hosted"), page.getByTestId("setup-guide")], { pad: 24, tall: false });

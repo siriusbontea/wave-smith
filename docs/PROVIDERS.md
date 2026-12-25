@@ -139,7 +139,7 @@ The company's own rules apply, and it may refuse a song. ElevenLabs does not all
 
 The song page and the library say which engine made a song. The length shown is measured from the file, not taken from the request. The file is saved as it arrived, normally an MP3, so there is no WAV to download. If you gave no lyrics, Google's are saved with the song when they have section tags. ElevenLabs sends only the audio, so the words it sings are not known to Wavesmith.
 
-Splitting into parts, notes files and lyric timing work on these songs like on any other. **Regenerate a section**, **Make it longer** and **Enhance** need the engine on this computer. While a hosted engine is selected they are refused, with a note to switch back.
+Splitting into parts, notes files and lyric timing work on these songs like on any other, when their tools are installed. The full installer installs them. `--demo` does not ([what is missing then](LINUX_CUDA.md#with-a-hosted-music-engine)). **Regenerate a section**, **Make it longer** and **Enhance** need the engine on this computer. While a hosted engine is selected they are refused, with a note to switch back.
 
 ### When it fails
 

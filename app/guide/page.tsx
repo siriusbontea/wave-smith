@@ -13,7 +13,7 @@ import { headers } from "next/headers";
 import type { ReactNode } from "react";
 import { Shot } from "@/components/guide/shot";
 import { classifyRequest } from "@/lib/phone/access";
-import { DISK_ROOM_GB, LOADED_ROOM_GB, LONGER_ROOM_GB } from "@/lib/setup/room-limits";
+import { DISK_ROOM_GB, ENGINE_PEAK_GB, LOADED_ROOM_GB, LONGER_ROOM_GB } from "@/lib/setup/room-limits";
 import { setupCommand } from "@/lib/setup/setup-command";
 
 export const metadata: Metadata = { title: "Guide · Wavesmith" };
@@ -76,7 +76,7 @@ const commands = (mac: boolean): [string, string][] => [
   ["wavesmith update", "Gets the newest version. Your songs stay."],
   ["wavesmith doctor", "Checks this computer and prints a fix for each problem."],
   ["wavesmith logs", "Shows the recent log, the app's own notes on what it did."],
-  ["wavesmith uninstall", `Removes ${mac ? "the menu bar app, the login item and this command" : "this command, its log and the tools the installer downloaded for it"}. It asks before it deletes songs or models. The Wavesmith folder stays, with the settings file .env in it.`],
+  ["wavesmith uninstall", `Removes ${mac ? "the menu bar app, the login item and this command" : "this command, its log and the tools the installer downloaded for it"}. It asks before it deletes songs or models, and gives their size. At the end it says what it removed, what stays, and the line that removes the rest. The Wavesmith folder stays, with the settings file .env in it.`],
 ];
 
 const sections = (lines: Lines): Section[] => [
@@ -564,9 +564,9 @@ const sections = (lines: Lines): Section[] => [
           your own devices privately.
         </p>
         <Steps>
-          <li>Install Tailscale on the Mac and on the iPhone, and sign in to the same account on both.</li>
+          <li>Install Tailscale on {lines.mac ? "the Mac" : "the computer"} and on the iPhone, and sign in to the same account on both.</li>
           <li>
-            On the Mac, open <To href="/settings">Settings</To> and press <B>Turn on</B> under <B>Use from a phone</B>.
+            On {lines.mac ? "the Mac" : "the computer"}, open <To href="/settings">Settings</To> and press <B>Turn on</B> under <B>Use from a phone</B>.
           </li>
           <li>
             Point the iPhone’s camera at the code, open the link, and tap <B>Pair</B>.
@@ -669,10 +669,21 @@ const sections = (lines: Lines): Section[] => [
             <To href="/">Create</To>, once. While the models load for your song, the line says so.
           </li>
           <li>
-            <B>The computer gets slow while a song is made.</B> For a moment in each song the music engine needs more
-            than a 32 GB Mac’s memory, and macOS writes the rest to the startup disk. Close large programs, and have{" "}
-            {DISK_ROOM_GB} GB free there before the first song after a start, and {LONGER_ROOM_GB} GB before Make it longer.
-            Wavesmith warns you when there is less. For later songs less is enough, and it warns below {LOADED_ROOM_GB} GB. <code>wavesmith stop</code> gives the memory back.
+            <B>The computer gets slow while a song is made.</B>{" "}
+            {lines.mac ? (
+              <>
+                For a moment in each song the music engine needs more than a 32 GB Mac’s memory, and macOS writes the rest
+                to the startup disk. Close large programs, and have {DISK_ROOM_GB} GB free there before the first song after
+                a start, and {LONGER_ROOM_GB} GB before Make it longer. Wavesmith warns you when there is less. For later
+                songs less is enough, and it warns below {LOADED_ROOM_GB} GB.
+              </>
+            ) : (
+              <>
+                For a moment in each song the music engine needed up to {ENGINE_PEAK_GB} GB of memory, measured on one Mac.
+                On Linux nobody has measured it. Close large programs.
+              </>
+            )}{" "}
+            <code>wavesmith stop</code> gives the memory back.
           </li>
           <li>
             <B>The music engine is busy or not answering.</B> If the line stays, type <code>wavesmith stop</code>, then{" "}
@@ -696,6 +707,14 @@ const sections = (lines: Lines): Section[] => [
         <h3 id="installer" className="mt-2 scroll-mt-20 font-semibold">
           Run the installer again
         </h3>
+        {lines.mac ? null : (
+          <p data-testid="guide-linux-engine">
+            <B>On Linux, nobody has run the music engine yet.</B> Only the app was tried there, in demo mode, so making songs
+            may not work. The installer says so too, and asks before it downloads the engine and its models. The other choice
+            is a hosted music engine: a company makes the songs, with your own key, and you choose it in{" "}
+            <To href="/settings">Settings</To>.
+          </p>
+        )}
         <p>
           The installer is what put Wavesmith and its models on this computer. To run it again, on the computer:
         </p>
@@ -724,13 +743,13 @@ const sections = (lines: Lines): Section[] => [
         </p>
         <p>
           It is safe to run again, and it does not delete songs or models. It installs the tools and downloads the models that are
-          missing, and builds {lines.mac ? "the menu bar app and the page" : "the page"} again. It also updates Wavesmith to the newest version, unless files in
+          missing, about 15 GB in two parts the first time, and builds {lines.mac ? "the menu bar app and the page" : "the page"} again. It also updates Wavesmith to the newest version, unless files in
           its folder were changed or it was downloaded as a ZIP file. If an earlier try failed, its setup page may still be open and keep Wavesmith from starting.
           Both wavesmith stop and the installer close that page.
         </p>
         <p>
           Run it also when Make it longer, Time the lyrics, Split into parts or Make a notes file does not work because a tool or a
-          model is missing. The message then says that setup is not finished or that an extra download is needed.
+          model is missing. The message then says that a tool is not installed or that an extra download is needed.
         </p>
 
         <h3 id="demo-mode" className="mt-2 scroll-mt-20 font-semibold">
@@ -764,8 +783,7 @@ const sections = (lines: Lines): Section[] => [
           </li>
         </Steps>
         <p>
-          If the music engine was never installed, run the installer again, as above. The line under the title on Create may still
-          mention demo mode. Running the installer again corrects that too.
+          If the music engine was never installed, run the installer again, as above. With a hosted music engine you do not need it.
         </p>
       </>
     ),

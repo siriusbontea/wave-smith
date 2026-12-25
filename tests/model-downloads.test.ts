@@ -25,6 +25,7 @@ import { deleteSetting, setSetting } from "@/lib/settings/queries";
 import { downloadView, recoverDownloads, tooFull } from "@/lib/setup/downloads";
 import { folderBytes, modelReady } from "@/lib/setup/model-files";
 import { setupCommand } from "@/lib/setup/setup-command";
+import { ENGINE_PROGRAM } from "@/cli/engine-installed";
 import type { DownloadView, SystemReport } from "@/lib/setup/recommend";
 import { waitFor } from "./wait";
 
@@ -154,7 +155,8 @@ beforeEach(() => {
   process.env.PATH = `${bin}${path.delimiter}${original.path}`;
   for (const dir of [bin, engineDir]) fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(bin, { recursive: true });
-  fs.mkdirSync(path.join(engineDir, ".venv"), { recursive: true });
+  fs.mkdirSync(path.join(engineDir, ".venv", "bin"), { recursive: true });
+  fs.writeFileSync(path.join(engineDir, ENGINE_PROGRAM), "");
   fs.mkdirSync(checkpoints);
   fs.writeFileSync(path.join(bin, "uv"), FAKE_UV, { mode: 0o755 });
   writeModel(path.join(bin, "template"));

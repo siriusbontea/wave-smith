@@ -94,7 +94,8 @@ function namedInterfaces(): NamedInterface[] {
 }
 
 const TAILSCALE_TIMEOUT_MS = 2_000;
-const TAILSCALE_KILL_AFTER_MS = TAILSCALE_TIMEOUT_MS + 500;
+/** The product's limit: after this nobody waits for the program any more. */
+export const TAILSCALE_KILL_AFTER_MS = TAILSCALE_TIMEOUT_MS + 500;
 const TAILSCALE_CACHE_MS = 30_000;
 
 type TailscaleFlag = "-4" | "-6";

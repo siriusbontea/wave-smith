@@ -8,8 +8,8 @@
 
 ## 1. Install & launch (verified path)
 
-- Deps: `uv sync` in the engine dir → `.venv` (1.2 GB; torch 2.10.0 arm64, mlx, transformers 4.57.6). Python constraint `>=3.11,<3.13`.
-- Models: `uv run acestep-download` pre-fetches the main bundle `ACE-Step/Ace-Step1.5` → `engine/ACE-Step-1.5/checkpoints/` (~10 GB: `acestep-v15-turbo` DiT ~4.7 GB, `acestep-5Hz-lm-1.7B` ~3.4 GB, `Qwen3-Embedding-0.6B` ~1.2 GB, `vae` ~0.33 GB). **Always pre-download via this CLI** — the API server's own "is it downloaded?" check accepts any non-empty dir (`api/model_download.py:100`) and can be fooled by partial downloads; the CLI requires actual weight files.
+- Deps: `uv sync` in the engine dir → `.venv` (1.4 GB; torch 2.10.0 arm64, mlx, transformers 4.57.6). Python constraint `>=3.11,<3.13`.
+- Models: `uv run acestep-download` pre-fetches the main bundle `ACE-Step/Ace-Step1.5` → `engine/ACE-Step-1.5/checkpoints/` (10 GB: `acestep-v15-turbo` DiT 4.8 GB, `acestep-5Hz-lm-1.7B` 3.8 GB, `Qwen3-Embedding-0.6B` 1.2 GB, `vae` 0.34 GB). `scripts/setup.sh` then fetches `acestep-v15-base` as a second part (4.7 GB, for Extend). **The first download is about 15 GB of models in two parts, 10 GB and 5 GB**, and 1.4 GB for the environment. Sizes are in thousand millions, from `du -sk` on 2026-12-24: the four folders 9,855,612 KB, `.venv` 1,349,416 KB, and the whole engine folder 15,953,268 KB after an installation, which leaves 4.7 GB for the base model. **Always pre-download via this CLI** — the API server's own "is it downloaded?" check accepts any non-empty dir (`api/model_download.py:100`) and can be fooled by partial downloads; the CLI requires actual weight files.
 - **Launch (what our scripts do):** bypass `start_api_server_macos.sh` and run the server directly — the launcher adds an interactive update-check prompt and a pip self-repair step, both wrong for unattended use:
   ```bash
   cd engine/ACE-Step-1.5 && \
@@ -179,7 +179,7 @@ Later runs the same day, by a second person:
 
 - One 30 s song took free space on the startup disk from 43 to 13 GB and finished. Another had gone from 39 to 10 GB at "Decoding audio" when a guard stopped it; it did not finish. The limits in `lib/setup/room-limits.ts` come from these and from the table above.
 - Two 30 s takes with the models loaded and default settings took 86 and 92 s when the Mac was quieter. One run with `ACESTEP_MLX_VAE_CHUNK=192`, which is not our default, took 66 s; its memory peak was the same. Under more pressure other pairs took 168 and 204 s.
-- With the models loaded, two 30 s takes took 1 to 10 GB more of the startup disk. One pair that began with 17 GB free went below 12 GB and was stopped by a guard.
+- With the models loaded and default settings, two 30 s takes took 3, 3 and 6 GB more of the startup disk (free space 27 → 24, 26 → 23 and 24 → 18 GB), and finished. One pair that began with 17 GB free went below 12 GB and was stopped by a guard. The most seen was 10 GB (155 → 145), in the run with `ACESTEP_MLX_VAE_CHUNK=192`, which is not our default. So Wavesmith warns below 20 GB: 17 was not enough and 24 was, and 20 between them is our choice.
 - The stage "loading the models" stood for 195 to 302 s. After later starts the engine answered in 8 to 59 s.
 - **Extend 30 s by 15 s with default settings finished** right after a start, when the startup disk had 168 GB free: 434 s in all, 45.000 s of sound. Swap 10.6 → 37.1 GB, free space 168 → 143 GB.
 
@@ -187,7 +187,7 @@ The engine does not unload turbo first: it keeps both models until base is ready
 
 **No cancel.** v0.1.8 has no route that gives up a task or a load. Wavesmith stops a local job only while it waits or while models load. The load then goes on, and the next job waits for it. After a stopped "Make it longer" that took 9.5 and 10.3 minutes in two runs on this Mac, right after a start: the base set loaded to the end, then the usual set. In the second run the next song, of 10 s, was finished 12.3 minutes after it was asked for. Swap reached 38 GB. The disk is slow, so these are upper figures. `wavesmith stop`, then `wavesmith start` ends the leftover load.
 
-**A local writer.** `granite3.3:8b` in Ollama wrote lyrics for Wavesmith in 24 s on this Mac. The engine was running, just started, and had not loaded its models. With the models loaded it was not tried, and neither were larger models.
+**A local writer.** `granite3.3:8b` in Ollama wrote lyrics for Wavesmith on this Mac, in one run whose time is not on record. The engine was running, just started, and had not loaded its models. With the models loaded it was not tried, and neither were larger models.
 
 The aligner always answers. For words it did not hear it returns times of no length: 28 of 40 words in the 30 s song, and all 40 for a 10 s piano piece (both answers are in `tests/fixtures/aligner-answers.json`). In two full songs (28 lines, about 174 s) it placed most lines well and piled up a few. So Wavesmith judges by line: a line counts as heard when more than half of its words have a length. Heard lines were 22 of 28 (one song, whole mix), 20 of 28 (its voice track), 18 of 28 (another song), 1 of 6 (the 30 s song) and 0 of 6 (the piano piece). With at least half of the lines heard, those are kept, and the others are estimated between their neighbours and marked. With fewer, the answer is refused. Nothing was seen between 1 of 6 and 18 of 28, so half is our choice.
 

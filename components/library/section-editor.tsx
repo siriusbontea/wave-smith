@@ -416,7 +416,7 @@ export function SectionEditor({
         </details>
         {health && !baseReady && !hostedId ? (
           <div className="mt-2 text-sm" role="status">
-            <p>Making it longer needs an extra download. Ask whoever set up Wavesmith to finish setup.</p>
+            <p>Making it longer needs an extra download. Running the installer again gets it.</p>
             <details className="mt-1 text-muted-foreground">
               <summary className="cursor-pointer">How to finish setup</summary>
               <p className="mt-1 break-words">{health.extend?.hint ?? setupHint(health.setupCommand)}</p>

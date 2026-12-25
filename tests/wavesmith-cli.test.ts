@@ -2,7 +2,7 @@
  * wavesmith's command decisions: arguments, the pid lock, ports, and doctor.
  * The machine is a fake. Nothing here binds a port or shells out.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -30,7 +30,11 @@ import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath, upd
 import { addressesOnPort, assessPort, parseLsof, parseProcNet, parseSs } from "../cli/ports.ts";
 import { realIo } from "../cli/real-io.ts";
 import { run } from "../cli/run.ts";
+import { sizeText, uninstallReport } from "../cli/uninstall-report.ts";
 import { engineEnvironment } from "../cli/supervise.ts";
+import { engineInstalled } from "@/lib/engine/paths";
+import { env as appEnv } from "@/lib/env";
+import { readSetupStatus, STALE_AFTER_MS } from "@/lib/setup/status";
 import { waitFor } from "./wait";
 
 function installerProgress(): string {
@@ -124,6 +128,9 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     readText(file: string) {
       return files[file] ?? null;
     },
+    modifiedAt(file: string) {
+      return file in files ? Date.now() : null;
+    },
     writeText(file: string, data: string) {
       files[file] = data;
     },
@@ -147,6 +154,9 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     },
     exists(file: string) {
       return file in files || file.endsWith("/.venv/bin/acestep-api") || file.endsWith("BUILD_ID");
+    },
+    folderBytes() {
+      return null as number | null;
     },
     pidAlive(pid: number) {
       return alive.has(pid);
@@ -1393,8 +1403,10 @@ describe("the settings files", () => {
   it("with an export line, uninstall keeps the songs it names", async () => {
     const io = fakeIo({ platform: "linux", stateDir: "/Users/ada/.local/state/wavesmith" });
     io.written["/Users/ada/Wavesmith/.env"] = "export DATA_DIR=/Users/ada/.local/share/wavesmith/data\n";
+    io.written["/Users/ada/.local/share/wavesmith/data"] = "";
     expect(await run(["uninstall"], io)).toBe(0);
-    expect(io.out).toMatch(/Kept: .*\/Users\/ada\/\.local\/share\/wavesmith\/data,/);
+    expect(io.removed).not.toContain("/Users/ada/.local/share/wavesmith/data");
+    expect(io.out).toMatch(/These stay too:\n {2}Your songs and the library: \/Users\/ada\/\.local\/share\/wavesmith\/data \(/);
   });
 
   it("a folder with two meanings stops start and uninstall, and doctor says so", async () => {
@@ -1405,6 +1417,163 @@ describe("the settings files", () => {
     expect(io.out).toContain("FAIL  Folders in .env");
     expect(io.removed).toEqual([]);
     expect(io.spawned).toBe(0);
+  });
+});
+
+describe("one rule for the app and the command", () => {
+  const before = { dir: appEnv.ENGINE_DIR };
+  let folder = "";
+  afterEach(() => {
+    vi.restoreAllMocks();
+    appEnv.ENGINE_DIR = before.dir;
+    if (folder) fs.rmSync(folder, { recursive: true, force: true });
+    folder = "";
+  });
+
+  const minute = 60_000;
+  const file = (body: object) => JSON.stringify({ phase: "weights", percent: 40, message: "Downloading", ...body });
+  /** Text of the file (null: there is none), how long ago it was written, how long the computer is on, and the answer. */
+  const setups: [string, string | null, number, number, boolean][] = [
+    ["no file", null, 0, 9999, false],
+    ["running", file({ running: true }), minute, 9999, true],
+    ["running, with a percent that can't be shown", file({ running: true, percent: 500 }), minute, 9999, true],
+    ["running, written a little under the limit ago", file({ running: true }), STALE_AFTER_MS - minute, 999_999, true],
+    ["running, written longer ago than the limit", file({ running: true }), STALE_AFTER_MS + minute, 999_999, false],
+    ["running, written far ahead of the clock", file({ running: true }), -(STALE_AFTER_MS + minute), 999_999, false],
+    ["running, written before the computer started", file({ running: true }), 10 * minute, 120, false],
+    ["finished", file({ running: false, phase: "done" }), minute, 9999, false],
+    ["failed", file({ running: false, phase: "failed" }), minute, 9999, false],
+    ["running is a word", file({ running: "true" }), minute, 9999, false],
+    ["cut short", '{"running":true,', minute, 9999, false],
+    ["null", "null", minute, 9999, false],
+  ];
+  it.each(setups)("one rule for setup that is running: %s", async (_name, text, ago, uptime, running) => {
+    folder = realTempDir("wavesmith-rule-");
+    vi.spyOn(os, "uptime").mockReturnValue(uptime);
+    if (text !== null) {
+      const progress = path.join(folder, "setup-progress.json");
+      fs.writeFileSync(progress, text);
+      fs.utimesSync(progress, new Date(), new Date(Date.now() - ago));
+    }
+    expect(readSetupStatus(folder).running).toBe(running);
+    // The command says it when the setup page is still open.
+    const io = fakeIo({ env: { PORT: "3000", DATA_DIR: folder }, listenAddresses: () => ["127.0.0.1"], setupPage: () => "open" });
+    io.readText = (name) => (fs.existsSync(name) ? fs.readFileSync(name, "utf8") : null);
+    io.modifiedAt = (name) => fs.statSync(name, { throwIfNoEntry: false })?.mtimeMs ?? null;
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.err.includes("Wavesmith is being set up")).toBe(running);
+    expect(io.err.includes("setup that did not finish")).toBe(!running);
+  });
+
+  const engines: [string, string[], boolean][] = [
+    ["nothing there", [], false],
+    ["only its source", ["pyproject.toml"], false],
+    ["an environment cut short", [".venv/pyvenv.cfg", ".venv/bin/python"], false],
+    ["its program", [".venv/bin/acestep-api"], true],
+  ];
+  it.each(engines)("one rule for the engine that is installed: %s", async (_name, files, installed) => {
+    folder = realTempDir("wavesmith-rule-");
+    for (const name of files) {
+      fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(folder, name), "");
+    }
+    appEnv.ENGINE_DIR = folder;
+    expect(engineInstalled()).toBe(installed);
+    const io = fakeIo({ env: { PORT: "3000", ENGINE_DIR: folder }, exists: (name) => fs.existsSync(name) });
+    await run(["doctor"], io);
+    expect(io.out).toContain(`${installed ? "OK  " : "FAIL"}  Engine program`);
+  });
+});
+
+describe("what uninstall says", () => {
+  /** A real home with an installed Wavesmith, 3 MB of songs and 2 MB of models. */
+  async function uninstall(answers: string[], { platform = "darwin", outside = false } = {}) {
+    const home = realTempDir("wavesmith-says-");
+    const root = path.join(home, "Wavesmith");
+    const mac = platform === "darwin";
+    const stateDir = path.join(home, mac ? "Library/Application Support/Wavesmith" : ".local/state/wavesmith");
+    const songs = path.join(home, outside ? "Wavesmith-songs" : "Wavesmith/data");
+    const put = (file: string, mb = 0) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, Buffer.alloc(mb * 1_000_000, 1));
+    };
+    put(path.join(root, "scripts/wavesmith"));
+    put(path.join(songs, "audio/a.mp3"), 3);
+    fs.writeFileSync(path.join(songs, "setup-progress.json"), installerProgress());
+    put(path.join(root, "engine/ACE-Step-1.5/checkpoints/m"), 2);
+    fs.writeFileSync(path.join(root, ".env"), outside ? `DATA_DIR=${songs}\n` : "PORT=3000\n");
+    put(path.join(stateDir, "wavesmith.log"));
+    put(path.join(home, ".local/share/uv/tools/demucs/bin/demucs"));
+    fs.mkdirSync(path.join(home, ".local/bin"), { recursive: true });
+    fs.symlinkSync(path.join(root, "scripts/wavesmith"), path.join(home, ".local/bin/wavesmith"));
+    if (mac) put(path.join(home, "Applications/Wavesmith.app/Contents/x"));
+    else put(path.join(home, ".local/share/wavesmith/node-v22.24.0/bin/node"));
+    fs.writeFileSync(path.join(home, ".zprofile"), '# Wavesmith\nexport PATH="$HOME/.local/bin:$PATH"\n');
+    const asked: string[] = [];
+    const real = realIo();
+    const io = fakeIo({ platform, home, root, stateDir, isTty: () => true, folderBytes: real.folderBytes, exists: (file) => fs.existsSync(file) });
+    io.prompt = (question) => {
+      asked.push(question);
+      return answers.shift() ?? null;
+    };
+    io.readText = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+    io.remove = (file) => commitDelete(file, classifyDelete(file, { home, root, env: { DATA_DIR: songs } }));
+    try {
+      const code = await run(["uninstall"], io);
+      return { code, out: io.out.replaceAll(home, "HOME"), asked: asked.map((text) => text.replaceAll(home, "HOME")) };
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it("the songs question gives the size, like the models question", async () => {
+    const { asked } = await uninstall(["n\n", "n\n"]);
+    expect(asked).toEqual([
+      "Delete your songs in HOME/Wavesmith/data (3 MB)? [y/N] ",
+      "Delete the music engine and its models in HOME/Wavesmith/engine/ACE-Step-1.5 (2 MB)? [y/N] ",
+    ]);
+    expect([null, 0, 4_000_000, 1.44e9, 9.96e9, 16.3e9].map(sizeText)).toEqual(["size not known", "less than 1 MB", "4 MB", "1.4 GB", "10 GB", "16 GB"]);
+  });
+
+  it("says what it removed and what stays, on a Mac, after no", async () => {
+    const { code, out } = await uninstall(["n\n", "n\n"]);
+    expect(code).toBe(0);
+    expect(out).not.toContain("Deleting");
+    expect(out).toContain(`Removed:
+  The wavesmith command: HOME/.local/bin/wavesmith
+  The menu bar app: HOME/Applications/Wavesmith.app
+  Its log and its notes on running programs: HOME/Library/Application Support/Wavesmith
+  The two lines for the wavesmith command: HOME/.zprofile
+The Wavesmith folder stays: HOME/Wavesmith (5 MB), with the app, your settings (.env), your songs and the library, and the music engine and its models
+These stay too:
+  demucs, in HOME/.local/share/uv/tools: setup installed it, unless you had it before
+`);
+    expect(out).toContain("This line removes the rest for good, YOUR SONGS TOO, but not Homebrew and its programs:\n\n  rm -rf ~/Wavesmith; uv tool uninstall demucs\n");
+  });
+
+  it("says what it removed and what stays, after yes, and what it is deleting", async () => {
+    const { out } = await uninstall(["y\n", "y\n"]);
+    expect(out).toContain("Deleting your songs in HOME/Wavesmith/data. ");
+    expect(out).toContain("Deleting the music engine and its models in HOME/Wavesmith/engine/ACE-Step-1.5. ");
+    expect(out).toContain("  Your songs, the library and the keys saved in Settings: HOME/Wavesmith/data\n  The music engine and its models: HOME/Wavesmith/engine/ACE-Step-1.5\n");
+    expect(out).toContain("The Wavesmith folder stays: HOME/Wavesmith (less than 1 MB), with the app and your settings (.env)\n");
+    expect(out).toContain("This line removes the rest for good, but not Homebrew");
+  });
+
+  it("says what it removed and what stays, on Linux, with songs in another folder", async () => {
+    const { out } = await uninstall(["n\n", "n\n"], { platform: "linux", outside: true });
+    expect(out).toContain("  The Node, pnpm and uv that the installer downloaded: HOME/.local/share/wavesmith\n");
+    expect(out).toContain("These stay too:\n  Your songs and the library: HOME/Wavesmith-songs (3 MB)\n");
+    expect(out).toContain("YOUR SONGS TOO, but not your system's programs:\n\n  rm -rf ~/Wavesmith ~/Wavesmith-songs ~/.local/share/uv/tools/demucs ~/.local/bin/demucs\n");
+    expect(out).not.toMatch(/Homebrew|menu bar/);
+  });
+
+  it("never puts a folder in that line that uninstall itself would refuse", () => {
+    const facts = { platform: "darwin", home: "/Users/ada", root: "/Users/ada/Wavesmith", dataDir: "/Users/ada/Music", engineDir: "/none", removed: [], exists: (file: string) => file === "/Users/ada/Music", bytes: () => null };
+    const text = uninstallReport({ ...facts, mayDelete: (target) => target === facts.root });
+    expect(text).toContain("\n  rm -rf ~/Wavesmith\n");
+    expect(text).not.toContain("YOUR SONGS TOO");
+    expect(text).toContain("/Users/ada/Music is not in that line, because it may hold other things of yours.");
   });
 });
 

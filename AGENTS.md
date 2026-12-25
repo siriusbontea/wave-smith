@@ -26,7 +26,7 @@ Cursor enforces this via `.cursor/rules/authorship.mdc` (always on).
 
 Local-first AI music studio (Suno-style): describe a song → forge full tracks with vocals → library → stems. **On the user's machine by default** — no accounts, cloud APIs, or telemetry unless the user turns on an optional service with their own account. **GPL-3.0-or-later.**
 
-**Verified platform:** macOS Apple Silicon. Linux/CUDA: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md) (documented only, not tested).
+**Verified platform:** macOS Apple Silicon. Linux/CUDA: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md) (the installer and the app were tested in a container in demo mode; the music engine was never run there).
 
 ### Current state
 

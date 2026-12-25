@@ -15,10 +15,13 @@
  */
 import os from "node:os";
 
+/** A path as it is typed in a shell. "~" also keeps the account's name out of a message that a paired phone may see. */
+export function shellPath(target: string, home = os.homedir()): string {
+  const quote = (text: string) => (/^[\w./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+  return target.startsWith(`${home}/`) ? `~/${quote(target.slice(home.length + 1))}` : quote(target);
+}
+
 /** The app is always started from the folder it is installed in (lib/db/index.ts). */
 export function setupCommand(root = process.cwd(), home = os.homedir()): string {
-  const quote = (text: string) => (/^[\w./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
-  // "~" also keeps the account's name out of a message that a paired phone may see.
-  const folder = root.startsWith(`${home}/`) ? `~/${quote(root.slice(home.length + 1))}` : quote(root);
-  return `cd ${folder} && ./scripts/install.sh`;
+  return `cd ${shellPath(root, home)} && ./scripts/install.sh`;
 }

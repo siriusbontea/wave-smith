@@ -150,6 +150,8 @@ test("looks can be chosen with the keyboard, and light or dark still works", asy
 });
 
 test("no look makes a 390 px screen scroll sideways", async ({ page }) => {
+  // Forty page loads. On a busy computer they take longer than the usual minute.
+  test.slow();
   await page.setViewportSize({ width: 390, height: 844 });
   const song = await madeUpSong(page, "Slow piano ballad, rain on the window and nobody home (take 1)");
   for (const id of LOOKS) {

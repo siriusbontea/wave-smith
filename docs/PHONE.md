@@ -33,11 +33,11 @@ Each phone shows its name, when it paired, when it was last seen, and its addres
 - Reach the music engine, Ollama, or anything except through Wavesmith.
 - See or change the xAI key, or the key, address or model of another lyrics service. It is told the name of the chosen service, not the last four characters of its key. The same goes for a hosted music engine.
 - Turn on Grok or another lyrics service, change the music engine, change the lyrics setting, change the light or dark setting stored on the computer, run test generation, or import a library file. Do those on the computer.
-- See what the computer is or which models it has, choose the planning model or the writing model, or start, cancel or remove a model download.
+- See the chip, the memory or the free space of the computer, or the list of its models. Settings does show a phone the names of the models in use: the music model, the planning model and the writing model. No folder of the computer is shown on a phone. A phone cannot choose the planning model or the writing model, or start, cancel or remove a model download.
 
 A phone can choose its own look, colors, and light or dark in Settings. They stay on that phone. So does an unfinished song on Create: the phone and the computer each keep their own draft.
 
-The phone can still create songs, play them, edit them, and download them. If Grok or another lyrics service is on, **Write with …**, **Improve description** and **Suggest titles** on the phone use it, with the key on the computer, and that company may charge for it. The same is true of **Forge** if a hosted music engine is selected on the computer: the company charges the owner's account for each variation. The phone can also press **Stop** on such a forge.
+The phone can still create songs, play them, edit them, download them, and **delete them**. A song deleted on the phone is gone on the computer too. So pair only phones that you would trust with your library. If Grok or another lyrics service is on, **Write with …**, **Improve description** and **Suggest titles** on the phone use it, with the key on the computer, and that company may charge for it. The same is true of **Forge** if a hosted music engine is selected on the computer: the company charges the owner's account for each variation. The phone can also press **Stop** on such a forge.
 
 ## Home Wi-Fi (advanced)
 

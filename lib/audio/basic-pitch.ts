@@ -9,13 +9,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
+import { lastOutput } from "@/lib/audio/ffmpeg";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 import type { MIDI_SOURCES } from "@/db/schema";
 import { startProgram } from "@/cli/start-program";
 
 export type MidiSource = (typeof MIDI_SOURCES)[number];
 
 const INSTALL_HINT =
-  "The tool that makes a notes file is not ready. Ask whoever set up Wavesmith to finish setup.";
+  `The tool that makes a notes file is not ready. ${RUN_INSTALLER_AGAIN}`;
 
 let cachedBin: string | null | undefined;
 
@@ -185,7 +187,7 @@ function runBasicPitch(
       reject(new Error(`basic-pitch not available: ${err.message} (${INSTALL_HINT})`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`basic-pitch exited ${code}: ${stderr.slice(-600)}`)),
+      code === 0 ? resolve() : reject(new Error(`basic-pitch exited ${code}: ${lastOutput(stderr, 600)}`)),
     );
   });
 }

@@ -13,10 +13,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 import { mockTimings, parseAlignerPayload, type LyricTimings } from "@/lib/lyrics/timings";
 
 export const ALIGNER_MISSING =
-  "Timing lyrics needs a setup step that is not finished. Ask whoever set up Wavesmith.";
+  `Timing lyrics needs a tool that is not installed. ${RUN_INSTALLER_AGAIN}`;
 
 export const WORDS_NOT_HEARD =
   "Couldn't hear the words clearly enough to time them, so the times stay as they were. Check the Vocal language. If the song is not split into parts yet, do that first and try again: the tool then listens to the voice alone. A song may also not sing every line.";

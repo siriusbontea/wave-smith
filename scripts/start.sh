@@ -21,7 +21,8 @@ ENGINE_DIR="${ENGINE_DIR:-$ROOT/engine/ACE-Step-1.5}"
 APP_PORT="${PORT:-3000}"
 ENGINE_INIT_LM_MODEL="${ENGINE_INIT_LM_MODEL:-acestep-5Hz-lm-1.7B}"
 
-if [[ ! -d "$ENGINE_DIR/.venv" ]]; then
+# The same rule as cli/engine-installed.ts.
+if [[ ! -e "$ENGINE_DIR/.venv/bin/acestep-api" ]]; then
   echo "The music engine is not installed. Run the installer again: cd $(printf '%q' "$ROOT") && ./scripts/install.sh" >&2
   exit 1
 fi

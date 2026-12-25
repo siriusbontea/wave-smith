@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { env } from "@/lib/env";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 
 export const TURBO_DIT_MODEL = "acestep-v15-turbo";
 export const BASE_DIT_MODEL = "acestep-v15-base";
@@ -16,7 +17,7 @@ export const BASE_INFERENCE_STEPS = 50;
 export const BASE_GUIDANCE_SCALE = 7;
 
 export const BASE_MODEL_MISSING =
-  "Making a song longer needs an extra download. Ask whoever set up Wavesmith to finish setup. New songs still work.";
+  `Making a song longer needs an extra download. ${RUN_INSTALLER_AGAIN} New songs still work.`;
 
 /** A real shard is gigabytes. A 1-byte or truncated file must not count as ready. */
 export const MIN_BASE_WEIGHT_BYTES = 1024 * 1024;

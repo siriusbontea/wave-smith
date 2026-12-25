@@ -79,6 +79,20 @@ if [[ "${1:-}" == "--in-container" ]]; then
     mkdir -p "$STORE" && tar -xf /cache/pnpm-store.tar -C "$STORE" && chown -R "$PERSON:" "$HOME_DIR/.local"
   fi
 
+  say "The full installer: it says that the engine was never run here, and asks in a terminal. Nothing is downloaded"
+  # ffmpeg is missing and this person may not install it, so the run without a question ends right after the notice.
+  if person "WAVESMITH_HOME=~/Full bash -s < /src/scripts/install.sh"; then die "the full installer went on without ffmpeg"; fi
+  has "Nobody has run the music engine on Linux yet." "the full installer"
+  has "about 15 GB of models, in two parts" "the full installer"
+  has "run the installer with --demo" "the full installer"
+  lacks 'Download the music engine now' "the full installer without a terminal"
+  has "sudo apt-get install -y ffmpeg" "the full installer"
+  if person "(sleep 4; echo n; sleep 2) | WAVESMITH_HOME=~/Full script -qec 'cat /src/scripts/install.sh | bash' /dev/null"; then die "the full installer went on after n"; fi
+  has "Download the music engine now? [y/N]" "the full installer in a terminal"
+  has "Nothing was downloaded, and nothing was changed." "the full installer after n"
+  lacks 'apt-get' "the full installer after n"
+  [[ ! -e "$HOME_DIR/Full" && ! -e "$HOME_DIR/.local/share/wavesmith" ]] || die "the full installer left files after n"
+
   say "The two lines of the README, with an old Node on the system"
   mkdir -p /opt/old-node && printf '#!/bin/sh\n[ "$1" = "-e" ] && exit 1\necho v18.19.1\n' >/opt/old-node/node
   chmod +x /opt/old-node/node && ln -s /opt/old-node/node /usr/local/bin/node
@@ -282,9 +296,13 @@ if [[ "${1:-}" == "--in-container" ]]; then
   song="$(find "$songs_dir/audio" -type f -size +0 | head -1)"
   [[ -n "$song" ]] || die "the song is not in the other data folder"
   answer n n
-  has "Delete your songs in $songs_dir?" "uninstall with two times no"
+  has "Delete your songs in $songs_dir (" "uninstall with two times no"
+  has "(nothing there)? [y/N]" "uninstall with two times no"
   has "stays, because there is more in it than Wavesmith's own files: data" "uninstall with two times no"
-  has "Kept: " "uninstall with two times no"
+  has "The Wavesmith folder stays: $HOME_DIR/Wavesmith (" "uninstall with two times no"
+  has "Your songs and the library: $songs_dir (" "uninstall with two times no"
+  has "This line removes the rest for good" "uninstall with two times no"
+  lacks 'Deleting' "uninstall with two times no"
   [[ -s "$song" && -s "$songs_dir/wavesmith.db" ]] || die "uninstall deleted a song after no"
   printf '   still there: %s\n' "$song"
   [[ ! -e "$HOME_DIR/.local/share/wavesmith/bin" && ! -e "$HOME_DIR/.local/bin/wavesmith" ]] || die "uninstall left the tools"
@@ -296,6 +314,11 @@ if [[ "${1:-}" == "--in-container" ]]; then
   person "mkdir -p ~/Wavesmith/engine/ACE-Step-1.5/checkpoints && touch ~/Wavesmith/engine/ACE-Step-1.5/checkpoints/model" || die "the stand-in for the models"
   [[ -n "$(find "$HOME_DIR/Wavesmith/data/audio" -type f | head -1)" ]] || die "there is no song to delete"
   answer y n
+  has "Deleting your songs in $HOME_DIR/Wavesmith/data." "uninstall with y for the songs"
+  has "Your songs, the library and the keys saved in Settings: $HOME_DIR/Wavesmith/data" "uninstall with y for the songs"
+  has "The Node, pnpm and uv that the installer downloaded: " "uninstall with y for the songs"
+  lacks 'YOUR SONGS TOO|Homebrew' "uninstall with y for the songs"
+  sed -n '/^Removed:/,$p' "$LOG" | sed 's/^/   | /'
   [[ ! -e "$HOME_DIR/Wavesmith/data" ]] || die "the songs are still there after y"
   [[ -e "$HOME_DIR/Wavesmith/engine/ACE-Step-1.5/checkpoints/model" ]] || die "the models are gone after n"
   [[ -e "$HOME_DIR/Wavesmith-files/wavesmith.db" ]] || die "uninstall deleted songs in another folder"
@@ -317,6 +340,30 @@ if [[ "${1:-}" == "--in-container" ]]; then
   lacks 'ACESTEP_LM_BACKEND|mlx' "the engine's environment"
   printf '   %s\n' "$(grep -E '^(ACESTEP|TOKENIZERS)' "$LOG" | tr '\n' ' ')"
   person "wavesmith stop" || die "stop with the stand-in for the engine"
+  wait_free 3000 || die "processes are left after the engine's stop"
+
+  say "A hosted engine, with the lines of docs/LINUX_CUDA.md, up to the choice in Settings. No song is sent"
+  rm -rf "$HOME_DIR/Wavesmith/engine"
+  recipe="$(awk '/^## With a hosted music engine/ { on = 1 } on && /^```$/ { exit } on && code { print } on && /^```bash/ { code = 1 }' "$HOME_DIR/Wavesmith/docs/LINUX_CUDA.md")"
+  printf '%s\n' "$recipe" | sed 's/^/   /'
+  [[ "$(printf '%s\n' "$recipe" | wc -l)" -eq 3 && "$recipe" == "sudo apt-get update && sudo apt-get install -y ffmpeg"* ]] || die "the recipe for a hosted engine is not the expected one"
+  # This container has no sudo. The first line is root's part.
+  DEBIAN_FRONTEND=noninteractive bash -c "$(printf '%s\n' "$recipe" | head -1 | sed 's/sudo //g')" >"$LOG" 2>&1 </dev/null || die "installing ffmpeg"
+  person "$(printf '%s\n' "$recipe" | tail -2)" || die "the recipe for a hosted engine"
+  person "wavesmith start --no-open" || die "start for a hosted engine"
+  has "choose a hosted music engine in Settings" "start for a hosted engine"
+  setting() {
+    curl -fsS -X PATCH http://127.0.0.1:3000/api/settings -H 'Origin: http://127.0.0.1:3000' -H 'X-Wavesmith-Request: 1' \
+      -H 'Content-Type: application/json' -d "$1" >"$LOG" 2>&1 || die "the setting $1"
+  }
+  setting '{"musicEngine":"elevenlabs"}'
+  curl -fsS http://127.0.0.1:3000/api/health >"$LOG" 2>&1 || die "health with a hosted engine"
+  has '"mockEngine":false' "health with a hosted engine"
+  has '"id":"elevenlabs"' "health with a hosted engine"
+  person "wavesmith doctor" && die "doctor finds no missing key"
+  has "but there is no key for it" "doctor with a hosted engine"
+  has "OK    ffmpeg" "doctor with a hosted engine"
+  person "wavesmith stop" || die "stop with a hosted engine"
   wait_free 3000 || die "processes are left after the last stop"
   printf 'ALL-OK\n'
   exit 0

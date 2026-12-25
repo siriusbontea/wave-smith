@@ -322,7 +322,7 @@ function planningBytes(name: string): number {
 
 /** The one local writing run on record, 2026-12-24: granite3.3:8b in Ollama, asked by Wavesmith.
  *  The engine was running, but no models were loaded: evidence in docs/ENGINE_NOTES.md §9a. */
-export const WRITER_TRIED = `An 8B model (Granite 3.3) wrote lyrics in 24 seconds on a Mac with ${TESTED_MAC_GB} GB. The music engine was running there, but had not loaded its models yet.`;
+export const WRITER_TRIED = `In one run, an 8B model (Granite 3.3) wrote lyrics on a Mac with ${TESTED_MAC_GB} GB. The music engine was running there, but had not loaded its models yet.`;
 
 /** In bytes: for the system and for the music engine at its measured peak. A smaller planning model than
  *  Standard was not measured, so it saves nothing here. */

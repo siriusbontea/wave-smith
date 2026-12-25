@@ -27,13 +27,14 @@ export const SPARE_DISK_GB = 10;
 export const DISK_ROOM_GB = SONG_DISK_GB + SPARE_DISK_GB;
 
 /**
- * The same when the models are loaded already, because most of the swap is taken by then.
- * Free space at the start and at the lowest, two takes of 30 seconds each, 2026-12-24:
- * 27 to 24, 26 to 23 and 24 to 18 GB, all finished. In other runs that day it fell by up
- * to 10 GB (155 to 145), and one that began with 17 GB went below 12 and was stopped.
+ * The most that two takes of 30 seconds took when the models were loaded already. Less than
+ * the first song, because most of the swap is taken by then. Free space at the start and at
+ * the lowest, 2026-12-24, default settings: 27 to 24, 26 to 23 and 24 to 18 GB, all finished.
+ * (155 to 145 was seen too, with ACESTEP_MLX_VAE_CHUNK=192, which is not our default.)
  */
-export const LOADED_SONG_DISK_GB = 10;
-export const LOADED_ROOM_GB = LOADED_SONG_DISK_GB + SPARE_DISK_GB;
+export const LOADED_SONG_DISK_GB = 6;
+/** Wanted before such a song. One that began with 17 GB went below 12 and was stopped; the one that began with 24 finished. Between them, 20 is our choice. */
+export const LOADED_ROOM_GB = 20;
 
 /** What 15 more seconds took in the one run that finished (free space 168 to 143 GB). */
 export const LONGER_DISK_GB = 25;

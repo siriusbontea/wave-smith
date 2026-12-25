@@ -9,13 +9,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
+import { lastOutput } from "@/lib/audio/ffmpeg";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 import { startProgram } from "@/cli/start-program";
 
 export const STEM_NAMES = ["vocals", "drums", "bass", "other"] as const;
 export type StemName = (typeof STEM_NAMES)[number];
 
 const DEMUCS_INSTALL_HINT =
-  "The tool that splits a song into parts is not ready. Ask whoever set up Wavesmith to finish setup.";
+  `The tool that splits a song into parts is not ready. ${RUN_INSTALLER_AGAIN}`;
 
 let cachedDemucsBin: string | null | undefined;
 
@@ -98,13 +100,13 @@ export async function separateStems(
   const modelDir = path.join(/*turbopackIgnore: true*/ workDir, "htdemucs");
   if (!fs.existsSync(/*turbopackIgnore: true*/ modelDir)) {
     throw new Error(
-      "Splitting the song did not produce any parts. Ask whoever set up Wavesmith to finish setup.",
+      `Splitting the song did not produce any parts. ${RUN_INSTALLER_AGAIN}`,
     );
   }
   const trackDirs = fs.readdirSync(/*turbopackIgnore: true*/ modelDir).map((d) => path.join(/*turbopackIgnore: true*/ modelDir, d));
   const trackDir = trackDirs[0];
   if (!trackDir) {
-    throw new Error("Splitting the song did not produce any parts. Ask whoever set up Wavesmith to finish setup.");
+    throw new Error(`Splitting the song did not produce any parts. ${RUN_INSTALLER_AGAIN}`);
   }
 
   const out: Partial<Record<StemName, string>> = {};
@@ -183,7 +185,7 @@ function runDemucs(inputAbs: string, outDir: string): Promise<void> {
       reject(new Error(`demucs not available: ${err.message} (${DEMUCS_INSTALL_HINT})`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`demucs exited ${code}: ${stderr.slice(-500)}`)),
+      code === 0 ? resolve() : reject(new Error(`demucs exited ${code}: ${lastOutput(stderr, 500)}`)),
     );
   });
 }

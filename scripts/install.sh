@@ -3,7 +3,7 @@
 # Safe to re-run. Each step says what it is doing.
 #
 #   ./scripts/install.sh           the app, the music engine and its models
-#   ./scripts/install.sh --demo    the app only, in demo mode: no engine, no 10 GB download
+#   ./scripts/install.sh --demo    the app only, in demo mode: no engine, no 15 GB of models
 #
 # Which folder: WAVESMITH_HOME when it is set, else the copy this file is in, else ~/Wavesmith.
 # A copy installed with --demo stays one until MOCK_ENGINE=1 is deleted from its .env.
@@ -11,6 +11,7 @@
 #
 # The body is inside main and runs only from the last line, so a short download does nothing.
 # On a Mac, the only remote script this runs is the official Homebrew installer, pinned to a commit.
+# That one needs an administrator's password. macOS asks for it in the terminal, before it starts.
 # On Linux it runs no remote script. Node, pnpm and uv go into ~/.local/share/wavesmith, each
 # checked against a SHA before it is used. What that proves is in docs/LINUX_CUDA.md.
 #
@@ -107,7 +108,7 @@ configured_dir() {
   printf '%s\n' "$value"
 }
 
-# Linux. The installer's tools and the log have folders of their own, which uninstall removes. Says what
+# Linux. The installer's tools and the log have folders of their own, which uninstall cleans up. Says what
 # is wrong, and returns 0, when Wavesmith itself, its songs or its engine are to be in one of them.
 in_own_folder() {
   local what place own
@@ -119,7 +120,7 @@ in_own_folder() {
     esac || { printf '%s\n' "$place"; return 0; }
     for own in "${HOME}/.local/share/wavesmith" "${WAVESMITH_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/wavesmith}"; do
       if [[ "$(real_place "$place")/" == "$(real_place "$own")/"* ]]; then
-        printf '%s is in %s. That folder is for the tools and the log of Wavesmith, and uninstall removes it. ' "$place" "$own"
+        printf '%s is in %s. That folder is for the tools and the log of Wavesmith, and uninstall removes Wavesmith'"'"'s own files in it. ' "$place" "$own"
         if [[ -z "$what" ]]; then
           printf 'Move this copy of Wavesmith to another folder, for example ~/Wavesmith, and run the installer there.\n'
         else
@@ -131,6 +132,18 @@ in_own_folder() {
   done
   return 1
 }
+
+# True while the copy in DEST is running, or may be. The installer changes the files it is using.
+is_running() {
+  [[ -d "$DEST/node_modules" && -x "$DEST/scripts/wavesmith" ]] || return 1
+  case "$("$DEST/scripts/wavesmith" status 2>/dev/null </dev/null || true)" in
+    *"Wavesmith is running."* | *"may still be running"*) return 0 ;;
+  esac
+  return 1
+}
+
+# A person can answer. When this file is piped into bash, stdin is not the terminal.
+has_terminal() { { : </dev/tty; } 2>/dev/null; }
 
 # Installed with --demo, and MOCK_ENGINE=1 is still there. One set by hand does not count.
 DEMO_NOTE="# Demo mode, set by the installer. To use a music engine, delete the next line."
@@ -144,6 +157,96 @@ set_demo() {
   printf '%s\n\n%s\nMOCK_ENGINE=1\n' "$kept" "$DEMO_NOTE" >"$1"
 }
 # WAVESMITH_DEST_END
+
+# WAVESMITH_BREW_BEGIN
+# Where Homebrew puts itself: Apple silicon, then Intel.
+BREW_PLACES=(/opt/homebrew/bin/brew /usr/local/bin/brew)
+
+# Puts Homebrew on PATH. Returns 1 when there is none.
+find_brew() {
+  local place
+  if command -v brew >/dev/null 2>&1; then return 0; fi
+  for place in "${BREW_PLACES[@]}"; do
+    if [[ -x "$place" ]]; then
+      eval "$("$place" shellenv)"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Homebrew's installer uses sudo, and as it is run here it never asks for the password itself. So the
+# question comes first, with the reason, and from the terminal: stdin may be this file.
+install_brew() {
+  # Pinned commit, not HEAD. See the note at the top of this file.
+  local homebrew_sha="7986efac25016e41eed7e471666140c06f9d97cf"
+  local url="https://raw.githubusercontent.com/Homebrew/install/${homebrew_sha}/install.sh"
+  local own_line="/bin/bash -c \"\$(curl -fsSL ${url})\""
+  local asked=0 script keep status=0
+  if ! sudo -n true >/dev/null 2>&1; then
+    if [[ " $(id -Gn) " != *" admin "* ]]; then
+      printf '❌ Wavesmith needs Homebrew, which is not on this Mac, and only an administrator can install it. This account is not one.\n' >&2
+      printf '   Log in to this Mac with an administrator account and run the Wavesmith installer there.\n' >&2
+      printf '   Or let an administrator make this account one (System Settings, Users & Groups), log out and in again, and run it here.\nNothing was changed.\n' >&2
+      return 1
+    fi
+    if ! { : </dev/tty; } 2>/dev/null; then
+      printf '❌ Wavesmith needs Homebrew, which is not on this Mac. Installing it needs the password of this Mac, and there is no terminal here to ask in.\n' >&2
+      printf '   Open Terminal, paste this line and press Return. It is Homebrew'"'"'s own installer:\n\n     %s\n\n' "$own_line" >&2
+      printf '   Then run the Wavesmith installer again.\nNothing was changed.\n' >&2
+      return 1
+    fi
+    printf '   Wavesmith gets its programs from Homebrew, which is not on this Mac yet.\n'
+    printf '   To install it, macOS needs your password: the one you log in to this Mac with. Homebrew makes a folder outside your home folder.\n'
+    printf '   macOS asks for it here. Wavesmith does not see it or keep it. Nothing appears while you type. Press Return at the end.\n'
+    if ! sudo -v </dev/tty; then
+      printf '❌ macOS did not accept a password, so Homebrew was not installed. Nothing was changed.\n' >&2
+      printf '   Run the Wavesmith installer again to try once more. Or paste this line, which is Homebrew'"'"'s own installer, and then run the Wavesmith installer again:\n\n     %s\n\n' "$own_line" >&2
+      return 1
+    fi
+    asked=1
+  fi
+  script="$(curl -fsSL --proto '=https' --tlsv1.2 "$url")" && [[ -n "$script" ]] || {
+    if [[ "$asked" -eq 1 ]]; then sudo -k; fi
+    printf '❌ Could not download Homebrew'"'"'s installer. Check the internet connection, then run the Wavesmith installer again.\n' >&2
+    return 1
+  }
+  # macOS forgets the password after a few minutes, and Apple's developer tools can take longer.
+  (while sleep 50; do sudo -n -v || exit 0; done) </dev/null >/dev/null 2>&1 &
+  keep=$!
+  NONINTERACTIVE=1 /bin/bash -c "$script" </dev/null || status=$?
+  kill "$keep" 2>/dev/null || true
+  wait "$keep" 2>/dev/null || true
+  if [[ "$asked" -eq 1 ]]; then sudo -k || true; fi
+  if [[ "$status" -ne 0 ]]; then
+    printf '❌ Homebrew could not be installed. The lines above say why. When that is solved, run the Wavesmith installer again.\n' >&2
+    return 1
+  fi
+  find_brew || { printf '❌ Homebrew is still missing.\n' >&2; return 1; }
+}
+# WAVESMITH_BREW_END
+
+# WAVESMITH_LINUX_ENGINE_BEGIN
+# Linux, before anything is installed for the music engine. Returns 1 when the person says no.
+# Without a terminal there is nobody to ask, and the notice stands above what follows.
+agree_to_linux_engine() {
+  local answer=""
+  printf '\n==> The music engine on Linux\n'
+  printf '   Nobody has run the music engine on Linux yet. Only the app itself was tried there, in demo mode. So making songs may not work after this.\n'
+  printf '   What follows downloads the engine, its Python packages and about 15 GB of models, in two parts: 10 GB to make songs, then 5 GB to make them longer.\n'
+  printf '   The other choice is a hosted engine: a company makes the songs, with your own key, and nothing of this is downloaded.\n'
+  printf '   For that, run the installer with --demo, then follow "With a hosted music engine" in docs/LINUX_CUDA.md.\n'
+  if ! has_terminal; then return 0; fi
+  printf '\n   Download the music engine now? [y/N] '
+  IFS= read -r answer </dev/tty || printf '\n'
+  case "$answer" in
+    y | Y | yes | Yes | YES) return 0 ;;
+  esac
+  printf '   Nothing was downloaded, and nothing was changed.\n'
+  if is_wavesmith_copy "$DEST"; then printf '   To update this copy without the engine: wavesmith update\n'; fi
+  return 1
+}
+# WAVESMITH_LINUX_ENGINE_END
 
 # WAVESMITH_NODE_BEGIN
 # What pnpm needs. The wavesmith command itself needs 22.6.
@@ -215,8 +318,10 @@ cleanup() {
   # Success closes that temporary page. The progress file stays either way.
   if [[ "$status" -eq 0 && -n "${DEST:-}" && -x "$DEST/scripts/setup-ui.sh" ]]; then
     "$DEST/scripts/setup-ui.sh" stop >/dev/null 2>&1 || true
-  elif [[ "$status" -ne 0 ]]; then
+  elif [[ "$status" -ne 0 && -n "${progress:-}" ]]; then
     printf '   Setup did not finish. If a browser window is open, it says what to do next. Your songs stay put.\n' >&2
+  elif [[ "$status" -ne 0 ]]; then
+    printf '   Setup did not finish. Your songs stay put.\n' >&2
   fi
 }
 
@@ -247,31 +352,19 @@ main() {
     *) fail "Wavesmith runs on a Mac and on Linux. This is ${os}." ;;
   esac
 
+  choose_dest "${BASH_SOURCE[0]:-}" || exit 1
+  if keeps_demo "$DEST/.env"; then demo=1; fi
+  stop_while_running() {
+    if is_running; then fail "Wavesmith is running. Type wavesmith stop, then run the installer again."; fi
+  }
+
   if [[ "$os" == "Darwin" ]]; then
+    stop_while_running
     step "Checking Homebrew"
-    if ! command -v brew >/dev/null 2>&1; then
-      if [[ -x /opt/homebrew/bin/brew ]]; then
-        # shellcheck disable=SC1091
-        eval "$(/opt/homebrew/bin/brew shellenv)"
-      elif [[ -x /usr/local/bin/brew ]]; then
-        # shellcheck disable=SC1091
-        eval "$(/usr/local/bin/brew shellenv)"
-      fi
-    fi
-    if ! command -v brew >/dev/null 2>&1; then
+    if ! find_brew; then
       step "Installing Homebrew from the official installer"
-      # Pinned commit, not HEAD. See the note at the top of this file.
-      local homebrew_sha="7986efac25016e41eed7e471666140c06f9d97cf"
-      NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL --proto '=https' --tlsv1.2 "https://raw.githubusercontent.com/Homebrew/install/${homebrew_sha}/install.sh")"
-      if [[ -x /opt/homebrew/bin/brew ]]; then
-        # shellcheck disable=SC1091
-        eval "$(/opt/homebrew/bin/brew shellenv)"
-      elif [[ -x /usr/local/bin/brew ]]; then
-        # shellcheck disable=SC1091
-        eval "$(/usr/local/bin/brew shellenv)"
-      fi
+      install_brew || exit 1
     fi
-    command -v brew >/dev/null 2>&1 || fail "Homebrew is still missing."
     note "Homebrew $(brew --version | head -1)"
 
     ensure_pkg() {
@@ -346,18 +439,20 @@ main() {
     else
       note "python3.12 is not on PATH yet. uv can still fetch Python 3.12 during setup."
     fi
-
-    choose_dest "${BASH_SOURCE[0]:-}" || exit 1
-    if keeps_demo "$DEST/.env"; then demo=1; fi
   else
-    choose_dest "${BASH_SOURCE[0]:-}" || exit 1
-    if keeps_demo "$DEST/.env"; then demo=1; fi
-
     if [[ "$EUID" -eq 0 ]] && [[ ! -O "$HOME" || ( -e "$DEST" && ! -O "$DEST" ) ]]; then
       fail "Run the installer without sudo. Otherwise you could not change the files it puts in your folders."
     fi
     local own_folder
     if own_folder="$(in_own_folder)"; then fail "$own_folder"; fi
+    stop_while_running
+    if [[ "$demo" -eq 0 ]]; then
+      local models
+      models="$(configured_dir ENGINE_DIR engine/ACE-Step-1.5)/checkpoints"
+      if [[ ! -f "$models/acestep-v15-turbo/model.safetensors" || ! -f "$models/acestep-v15-base/model.safetensors" ]]; then
+        agree_to_linux_engine || exit 1
+      fi
+    fi
     local node_arch uv_arch uv_sha
     case "$(uname -m)" in
       x86_64 | amd64) node_arch="x64" uv_arch="x86_64" uv_sha="$UV_SHA256_X86_64" ;;
@@ -483,16 +578,12 @@ main() {
   fi
   local repo="${WAVESMITH_REPO:-https://github.com/siriusbontea/wave-smith.git}"
 
+  # Again: installing what was missing can take many minutes.
+  stop_while_running
   # The page of a setup that failed is still open on port 3000, running the files that change next.
   if [[ -x "$DEST/scripts/setup-ui.sh" ]]; then "$DEST/scripts/setup-ui.sh" stop || true; fi
   local previous_node=""
   if [[ "$os" == "Linux" ]]; then
-    if [[ -d "$DEST/node_modules" ]]; then
-      case "$("$DEST/scripts/wavesmith" status 2>/dev/null || true)" in
-        *"Wavesmith is running."* | *"may still be running"*)
-          fail "Wavesmith is running. Type wavesmith stop, then run the installer again." ;;
-      esac
-    fi
     # Wavesmith's own Node gets the updates of Node 22 here. A Node of the person's is their own business.
     local linked now_node problem
     linked="$(readlink "$tools/bin/node" || true)"
@@ -533,23 +624,31 @@ main() {
   # Again, now that there surely is a Node to read .env with.
   if [[ "$os" == "Linux" ]] && own_folder="$(in_own_folder)"; then fail "$own_folder"; fi
 
-  local weights="$DEST/engine/ACE-Step-1.5/checkpoints/acestep-v15-turbo/model.safetensors"
-  local need_gb=25
-  if [[ -f "$weights" ]]; then
+  # Both folders can be on another disk. .env is not there yet in a new copy, and then they are inside it.
+  local engine_dir data_dir need_gb=25
+  engine_dir="$(configured_dir ENGINE_DIR engine/ACE-Step-1.5)" && data_dir="$(configured_dir DATA_DIR data)" || exit 1
+  if [[ -f "$engine_dir/checkpoints/acestep-v15-turbo/model.safetensors" ]]; then
     need_gb=5
   fi
-  if [[ "$demo" -eq 1 ]]; then need_gb=3; fi
-  local free_kb
-  free_kb="$(df -Pk "$DEST" | free_kb_from_df)"
-  if [[ ! "$free_kb" =~ ^[0-9]+$ ]]; then
-    fail "Could not check free disk space in ${DEST}. Free about ${need_gb} GB, then run the installer again."
+  # $1 folder, which may not exist yet, $2 GB
+  need_space() {
+    local place="$1" free_kb
+    while [[ ! -d "$place" ]]; do place="$(dirname "$place")"; done
+    free_kb="$(df -Pk "$place" | free_kb_from_df)"
+    if [[ ! "$free_kb" =~ ^[0-9]+$ ]]; then
+      fail "Could not check free disk space in ${place}. Free about $2 GB, then run the installer again."
+    fi
+    if [[ "$free_kb" -lt $(($2 * 1024 * 1024)) ]]; then
+      fail "${computer} has about $((free_kb / 1024 / 1024)) GB free in ${place}. Wavesmith needs about $2 GB. Free some space, then run the installer again."
+    fi
+    note "About $((free_kb / 1024 / 1024)) GB free"
+  }
+  if [[ "$demo" -eq 1 ]]; then
+    need_space "$DEST" 3
+  else
+    if [[ "$engine_dir/" != "$DEST/"* ]]; then need_space "$DEST" 3; fi
+    need_space "$engine_dir" "$need_gb"
   fi
-  local need_kb=$((need_gb * 1024 * 1024))
-  if [[ "$free_kb" -lt "$need_kb" ]]; then
-    local free_gb=$((free_kb / 1024 / 1024))
-    fail "${computer} has about ${free_gb} GB free in ${DEST}. Wavesmith needs about ${need_gb} GB. Free some space, then run the installer again."
-  fi
-  note "About $((free_kb / 1024 / 1024)) GB free"
 
   step "Putting the wavesmith command on your PATH"
   mkdir -p "${HOME}/.local/bin"
@@ -633,8 +732,8 @@ main() {
   else
     step "Opening the setup screen"
     local port="${PORT:-3000}"
-    mkdir -p "$DEST/data"
-    progress="$DEST/data/setup-progress.json"
+    mkdir -p "$data_dir"
+    progress="$data_dir/setup-progress.json"
     node -e '
   const fs = require("node:fs");
   const body = {
@@ -642,7 +741,7 @@ main() {
     phase: "setup",
     percent: null,
     etaSeconds: null,
-    message: "Installing the music engine. The first download is about 10 GB.",
+    message: "Installing the music engine. The first download is about 15 GB of models, in two parts.",
     updatedAt: new Date().toISOString(),
   };
   fs.writeFileSync(process.argv[1], JSON.stringify(body));
@@ -700,10 +799,9 @@ main() {
     fail "The app is built, but the wavesmith command does not run: ${command_problem}"
 
   printf '\nWavesmith is installed.\n'
-  printf 'Start it with:\n\n'
+  printf 'Open a new Terminal window, and type there:\n\n'
   printf '  wavesmith start\n\n'
   printf 'That opens http://127.0.0.1:3000 when the app is ready.\n'
-  printf 'Open a new Terminal window if the wavesmith command is not found yet.\n'
   if [[ "$demo" -eq 1 ]]; then
     printf 'This is demo mode: every song is the same short sample. The Guide says how to leave it.\n'
   fi

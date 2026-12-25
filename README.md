@@ -82,7 +82,7 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 - **32 GB RAM.** With its models loaded the music engine takes 23 GB, and 36 to 37 GB for some seconds while it turns a song into sound (measured on one Mac). macOS moves what does not fit to the startup disk. Nobody has tried 16 GB: the loaded engine alone is larger than that
 - **40 to 45 GB free on the startup disk while you make songs**, wherever Wavesmith is installed. On a 32 GB Mac with other programs open, one 30-second song took free space from 43 to 13 GB. Another had gone from 39 to 10 GB when we stopped it, before it was finished. Most of it came back within a minute of `wavesmith stop`. On a Mac with less than 37 GB of memory Wavesmith warns you, and you can go on anyway: before the first song after a start when less than 40 GB are free, before later songs, with the models loaded, only when less than 20 GB are free, and beside **Make it longer** below 45 GB. On Linux it cannot tell, because swap has a fixed size there, so it says nothing
 - **~25 GB free disk** after clone:
-  - ~15 GB model weights (one-time download: 10 GB to make songs, 4.8 GB to make them longer)
+  - ~15 GB of models (one-time download in two parts: 10 GB to make songs, then 5 GB to make them longer)
   - ~1.4 GB Python venv (engine)
   - ~1 GB Node dependencies
   - Generated audio grows under `./data/`
@@ -124,14 +124,21 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 
 On Linux, see [Linux](#linux) below. On a Mac, one line installs Homebrew if you need it, then Node 22 or newer, pnpm, uv, ffmpeg, Python 3.12, and git. It clones Wavesmith to `~/Wavesmith`, downloads the music models, and adds the `wavesmith` command.
 
+**If Homebrew is not on your Mac**, the installer says so and asks for the password you log in with, because Homebrew makes a folder outside your home folder. macOS asks for it in the Terminal window. Wavesmith does not see it. Your account must be an administrator. Without a password question, for example when no Terminal window belongs to the installer, it stops and names the line that installs Homebrew. This part was tested with stand-ins for Homebrew and `sudo` only, not on a Mac without Homebrew.
+
 The address is a commit, not the moving `main` branch. When `scripts/install.sh` changes, commit that change, then point this line at that commit in a follow-up that only updates the pin. The Homebrew installer inside the script has its own pinned commit; the note at the top of `scripts/install.sh` says how to bump that one.
 
 ```bash
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/siriusbontea/wave-smith/98a3e9d035ee32c84c6778321783600e5854145c/scripts/install.sh | bash
+```
+
+When it says that Wavesmith is installed, **open a new Terminal window**. The `wavesmith` command is not known in the old one. There, type:
+
+```bash
 wavesmith start
 ```
 
-`wavesmith start` builds the app if it has not been built, starts the music engine and the page, and opens **http://127.0.0.1:3000** when the page answers. Nothing listens on the whole network. The first run takes a while because the models are about 10 GB. The browser shows that progress, with a percent and a time estimate once the download has a speed.
+`wavesmith start` builds the app if it has not been built, starts the music engine and the page, and opens **http://127.0.0.1:3000** when the page answers. Nothing listens on the whole network. The installation takes a while because the models are about 15 GB. They arrive in two parts: 10 GB to make songs, then 5 GB to make them longer. The engine's own programs add 1.4 GB. The browser shows the progress of each part, with a percent and a time estimate once the download has a speed.
 
 Then:
 
@@ -150,7 +157,7 @@ Then:
 | `wavesmith update` | Stop the app if it is running, update, then start it again. Songs and `.env` stay |
 | `wavesmith doctor` | Check this computer and print a fix for each problem |
 | `wavesmith logs` | Show the recent log |
-| `wavesmith uninstall` | Remove the app. It asks before deleting songs or models, and waits for your answer |
+| `wavesmith uninstall` | Remove the app. It asks before deleting songs or models, with the size of each, and waits for your answer. See below for what stays |
 
 The installer is safe to run again, and it keeps your songs. It says what it is doing at each step. Stop Wavesmith first, then run it from the folder Wavesmith is in:
 
@@ -159,11 +166,15 @@ wavesmith stop
 cd ~/Wavesmith && ./scripts/install.sh
 ```
 
+While Wavesmith is running, the installer stops and says so, because it changes the files that are in use.
+
 It works on the folder it is in, also when that folder came from a ZIP file; it can then not update it, and says so. If `WAVESMITH_HOME` is set, it works on that folder instead.
+
+**What `wavesmith uninstall` removes and what stays.** It removes the command, the menu bar app, the login item and the log, and your songs and the music engine only if you say yes to each. While it deletes those, it says so. At the end it lists what it removed, what stays, and one line to type that removes the rest. The Wavesmith folder stays, with its size, and with your settings in `.env`. So do the tools `demucs` and `basic-pitch`, and Homebrew with its programs, because you may use them for other things. That last line deletes your songs too if you kept them, and says so.
 
 ### Linux
 
-Wavesmith has not made a song on Linux yet: the music engine was never run there. What you can use is **demo mode**, which shows every screen and plays the same short sample for every song. On Ubuntu:
+Wavesmith has not made a song on Linux yet: the music engine was never run there. The installer says so too, and in a terminal it asks before it downloads the engine. What you can use is **demo mode**, which shows every screen and plays the same short sample for every song, or a [hosted music engine](docs/LINUX_CUDA.md#with-a-hosted-music-engine) with your own key. On Ubuntu:
 
 ```bash
 sudo apt-get update && sudo apt-get install -y curl ca-certificates git
@@ -242,9 +253,9 @@ ACE-Step supports **50+ vocal languages** (one language code per forge). Wavesmi
 
 | Workflow | What happens |
 |----------|----------------|
-| **Simple tab** (prompt only) | Engine LM writes lyrics from your description (English by default unless the prompt strongly implies another language). |
-| **Advanced tab** (lyrics field) | Your lyrics pass through **verbatim** — best for custom text, explicit content, or a chosen language. |
-| **Lyrics embedded in the prompt** | If you paste `Verse 1:` / `[chorus]` / `Bridge:` blocks in the prompt with an empty lyrics field, Wavesmith **splits** style from sung text automatically (no Simple Mode rewrite). |
+| **Lyrics box left empty** | Engine LM writes lyrics from your description (English by default unless the prompt strongly implies another language). |
+| **Words in the Lyrics box** (on Create, above the Simple and Advanced tabs) | Your lyrics pass through **verbatim** — best for custom text, explicit content, or a chosen language. |
+| **Lyrics embedded in the prompt** | If you paste `Verse 1:` / `[chorus]` / `Bridge:` blocks in the prompt with an empty Lyrics box, Wavesmith **splits** style from sung text automatically (no Simple Mode rewrite). |
 | **Mixed languages** (e.g. English + Russian) | Detected as mixed → engine `unknown` + LM language override disabled. Quality is **best-effort** — true per-section code-switching is not supported by ACE-Step. |
 | **API** | `POST /api/generate` accepts optional `vocalLanguage` (`en`, `ru`, `ja`, … or aliases like `Russian`). |
 
@@ -286,7 +297,7 @@ Where the numbers come from: [`docs/ENGINE_NOTES.md`](docs/ENGINE_NOTES.md), sec
 
 ## Optional: AI lyric writing (Ollama)
 
-The built-in engine planner can write lyrics in Simple mode. For richer, editable lyrics in Advanced mode:
+The built-in engine planner can write lyrics when you leave the Lyrics box empty. For lyrics that you can read and change before you press Forge:
 
 ```bash
 brew install ollama
@@ -294,7 +305,7 @@ ollama serve          # or launch the Ollama app
 ollama pull dolphin3:8b   # ~5 GB; or use a model you already have
 ```
 
-If Ollama is running, **Settings → Lyrics LLM** lists its models, and offers four to download. On a computer with much memory it says which is the largest that fits beside the music engine by its size (a rule of thumb, from the engine's memory measured on one Mac). We did not try the four, so it suggests none. What we tried: Granite 3.3 (8B) wrote lyrics in 24 seconds on a Mac with 32 GB, with the music engine running but its models not loaded yet. The computer may be slow while a model writes. What you choose there is used first. Without a choice, `.env` decides:
+If Ollama is running, **Settings → Lyrics LLM** lists its models, and offers four to download. On a computer with much memory it says which is the largest that fits beside the music engine by its size (a rule of thumb, from the engine's memory measured on one Mac). We did not try the four, so it suggests none. What we tried: in one run Granite 3.3 (8B) wrote lyrics on a Mac with 32 GB, with the music engine running but its models not loaded yet. The computer may be slow while a model writes. What you choose there is used first. Without a choice, `.env` decides:
 
 ```bash
 LYRICS_MODEL=dolphin3:8b
@@ -352,7 +363,7 @@ Open a song from the library.
 - **Extend** — continues the song with the base model’s `complete` task. Pick +15s or +30s and optional new section lyrics. Turbo leaves memory once base is loaded, and is loaded again afterwards. Extend is slower than a new song: base has to load first, and uses 50 steps and classifier-free guidance. On a 32 GB Mac with a slow external disk, 15 more seconds took 7 minutes right after a start, and 25 GB of the startup disk for a while. Another try began with 41 GB free and was stopped because the disk was filling up.
 - **Time the lyrics** — places each sung line and word on the timeline so Regenerate cuts there. It uses a local Whisper aligner (`stable-ts`) on the vocal stem when you have one, otherwise the full mix. If the aligner is not installed, or the timings no longer match the text, cuts fall back to lyric-tag estimates. Lines it heard keep their times. Lines it did not hear get a guess between the lines around them, and are marked **estimated**. When it hears fewer than half of the lines, the job says so and the times stay as they were.
 
-The installer downloads `acestep-v15-base` (~4.7 GB, next to turbo) and creates `.venv-align`. If the base weights are missing, Extend explains how to finish setup and does not start the job. New songs still use turbo.
+The installer downloads `acestep-v15-base` (the second part of the models, 5 GB, next to turbo) and creates `.venv-align`. If the base weights are missing, Extend explains how to finish setup and does not start the job. New songs still use turbo.
 
 **If extend does not actually get longer, the job fails** and nothing new is saved. The pinned engine sizes `complete` to the file you upload, so Wavesmith appends the requested silence and asks the base model to complete that tail. A result that is not longer is discarded.
 
@@ -385,9 +396,8 @@ The pictures in `public/guide/` are taken from the running app in demo mode. Aft
 ```bash
 wavesmith stop                          # if Wavesmith runs from this folder
 pnpm exec playwright install chromium   # once
-MOCK_ENGINE=1 pnpm build
+pnpm build
 pnpm guide:shots
-pnpm build                              # before you use this folder with the real engine
 ```
 
 Stop Wavesmith first, because the demo build replaces the one it is running from. Build normally again afterwards, as in the last line.

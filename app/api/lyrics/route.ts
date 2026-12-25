@@ -30,6 +30,7 @@ import { keptOut } from "@/lib/lyrics/ask";
 import { isErrorNamed } from "@/lib/error-name";
 import { inWritingLine, stopIfAbandoned } from "@/lib/lyrics/line";
 import type { LyricsBrief } from "@/lib/lyrics/types";
+import { textFor } from "@/lib/phone/hide-folders";
 import { LYRIC_SERVICES } from "@/lib/providers/catalog";
 import { explainServiceError, planWithService } from "@/lib/providers/client";
 import { resolveService } from "@/lib/providers/service";
@@ -63,12 +64,13 @@ export async function POST(req: Request) {
 
   const brief: LyricsBrief = parsed.data;
   try {
-    return NextResponse.json(await inWritingLine(() => writeLyrics(brief, req.signal)));
+    const written = await inWritingLine(() => writeLyrics(brief, req.signal));
+    return NextResponse.json({ ...written, notice: written.notice && textFor(req, written.notice) });
   } catch (err) {
     if (isErrorNamed(err, "AbandonedError")) return NextResponse.json({ error: err.message }, { status: 499 });
     const message = err instanceof Error ? err.message : "Lyric generation failed";
     const status = /isn't running|isn't configured|no API key|Unrestricted/.test(message) ? 503 : 502;
-    return NextResponse.json({ error: message }, { status });
+    return NextResponse.json({ error: textFor(req, message) }, { status });
   }
 }
 

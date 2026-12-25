@@ -11,6 +11,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * The end of what a program said, in whole lines. A path cut in the middle would no
+ * longer be known as one of this computer's folders (lib/phone/hide-folders.ts).
+ */
+export function lastOutput(text: string, max: number): string {
+  const all = text.trim();
+  if (all.length <= max) return all;
+  const end = all.slice(-max);
+  const line = end.indexOf("\n");
+  if (all[all.length - max - 1] === "\n") return end;
+  return line === -1 ? all.slice(all.lastIndexOf("\n") + 1) : end.slice(line + 1);
+}
+
 /** Run ffmpeg with the given args; resolve on exit 0, reject with stderr tail. */
 export function spawnFfmpeg(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -23,7 +36,7 @@ export function spawnFfmpeg(args: string[]): Promise<void> {
       reject(new Error(`ffmpeg not available: ${err.message} (install via Homebrew)`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-400)}`)),
+      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${lastOutput(stderr, 400)}`)),
     );
   });
 }
@@ -112,9 +125,4 @@ export function safeFilename(title: string, ext: string): string {
     .replace(/\s+/g, "-")
     .slice(0, 80) || "wavesmith-song";
   return `${base}.${ext}`;
-}
-
-/** Guard: keep cache paths inside the audio dir. */
-export function isInside(child: string, parent: string): boolean {
-  return child === parent || child.startsWith(parent + path.sep);
 }

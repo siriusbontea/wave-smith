@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { basicPitchAvailable } from "@/lib/audio/basic-pitch";
 import { MIDI_SOURCES } from "@/db/schema";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 import { getSong, listStemsForSong } from "@/lib/songs/queries";
 import { getQueue } from "@/lib/queue";
 
@@ -23,8 +24,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!basicPitchAvailable()) {
     return NextResponse.json(
       {
-        error:
-          "The tool that makes a notes file is not installed yet. Ask whoever set up Wavesmith to finish setup.",
+        error: `The tool that makes a notes file is not installed yet. ${RUN_INSTALLER_AGAIN}`,
       },
       { status: 503 },
     );

@@ -22,11 +22,15 @@ export interface CliIo {
   stateDir: string;
   uid: number;
   readText(path: string): string | null;
+  /** When a file was last written, in milliseconds. Null when it is not there. */
+  modifiedAt(path: string): number | null;
   writeText(path: string, data: string): void;
   remove(path: string): void;
   /** False when something is left in the folder. It then stays. */
   removeIfEmpty(folder: string): boolean;
   exists(path: string): boolean;
+  /** What a folder takes on disk. Null when it is not there, or cannot be measured in a reasonable time. */
+  folderBytes(folder: string): number | null;
   pidAlive(pid: number): boolean;
   /** Command line and start time, or null when the pid is gone. Not a kill -0 check. */
   processIdentity(pid: number): ProcessIdentity | null;

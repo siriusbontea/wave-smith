@@ -110,7 +110,7 @@ function Computer({ data, change, hosted }: { data: SystemReport; change: Change
 
       <h4 className="mt-5 text-sm font-medium">Planning model</h4>
       <p className="mt-1 text-sm text-muted-foreground">
-        It reads your description before any sound is made, and writes the lyrics in Simple mode.
+        It reads your description before any sound is made, and writes the lyrics when the Lyrics box is empty.
         {hosted ? ` ${hosted} makes new songs now and does not use it.` : ""}
       </p>
       <ul className="mt-3 grid gap-2">

@@ -7,12 +7,13 @@ import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 import { getSongWithStems } from "@/lib/songs/queries";
 import { env } from "@/lib/env";
+import { textFor } from "@/lib/phone/hide-folders";
 import { safeFilename } from "@/lib/audio/ffmpeg";
 import { createStemsZip } from "@/lib/audio/zip";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   const song = getSongWithStems(id);
   if (!song) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -32,7 +33,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not read the stem files." },
+      { error: textFor(req, err instanceof Error ? err.message : "Could not read the stem files.") },
       { status: 404 },
     );
   }
@@ -42,7 +43,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     await createStemsZip(entries, zipPath);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not build the stems download." },
+      { error: textFor(req, err instanceof Error ? err.message : "Could not build the stems download.") },
       { status: 500 },
     );
   }

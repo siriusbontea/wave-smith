@@ -65,41 +65,52 @@ fs.renameSync(`${out}.tmp`, out);
 NODE
 }
 
-dir_bytes() {
-  local dir="$1"
-  if [[ ! -d "$dir" ]]; then
-    echo 0
-    return
-  fi
-  du -sk "$dir" 2>/dev/null | awk '{print $1 * 1024}'
+# WAVESMITH_PROGRESS_BEGIN
+# The two parts of the models: what each puts in the checkpoints folder, and its size when done.
+# Sizes: du of each on 2026-12-24 (docs/ENGINE_NOTES.md). Unfinished files wait in a .cache beside them.
+# Only these folders are measured, so other models do not count, and neither does the other part.
+PART_1=(acestep-v15-turbo acestep-5Hz-lm-1.7B Qwen3-Embedding-0.6B vae .cache)
+PART_1_BYTES=10092000000
+PART_2=(acestep-v15-base)
+PART_2_BYTES=4740000000
+
+# Bytes in the folders $2... of folder $1. Missing ones count as nothing.
+part_bytes() {
+  local parent="$1" name found=()
+  shift
+  for name in "$@"; do
+    if [[ -d "$parent/$name" ]]; then found+=("$parent/$name"); fi
+  done
+  if [[ "${#found[@]}" -eq 0 ]]; then echo 0; return; fi
+  du -sk "${found[@]}" 2>/dev/null | awk '{ sum += $1 } END { printf "%.0f\n", sum * 1024 }'
 }
 
-# WAVESMITH_PROGRESS_BEGIN
-# Prints "<percent> <seconds left, or null>" of one download, from the size of the checkpoints folder.
-# $1 size at the start, $2 size now, $3 size when done, $4 seconds since the start.
-# What was there before does not count, so the bar of the second download does not start at two thirds.
-# The downloader writes in large jumps: before the first 200 MB, a time would be off by hours.
+# Prints "<percent> <seconds left, or null>" of one part.
+# $1 its size at the start, $2 size now, $3 size when done, $4 seconds since the start.
+# The percent is of the whole part, so one that goes on after a stop begins where it truly is.
+# The time comes from what arrived since the start. The downloader writes in large jumps: before
+# the first 200 MB, a time would be off by hours.
 download_progress() {
-  local base="$1" now="$2" target="$3" elapsed="$4" pct=0 eta="null"
-  local need=$((target - base)) gained=$((now - base))
-  if [[ "$need" -gt 0 && "$gained" -gt 0 ]]; then
-    pct=$((gained * 100 / need))
-    if [[ "$pct" -gt 99 ]]; then pct=99; fi
-    if [[ "$elapsed" -ge 10 && "$gained" -ge 200000000 && "$need" -gt "$gained" ]]; then
-      eta=$(((need - gained) * elapsed / gained))
-    fi
+  local base="$1" now="$2" target="$3" elapsed="$4" pct eta="null"
+  local gained=$((now - base))
+  pct=$((now * 100 / target))
+  if [[ "$pct" -gt 99 ]]; then pct=99; fi
+  if [[ "$elapsed" -ge 10 && "$gained" -ge 200000000 && "$target" -gt "$now" ]]; then
+    eta=$(((target - now) * elapsed / gained))
   fi
   printf '%s %s\n' "$pct" "$eta"
 }
 # WAVESMITH_PROGRESS_END
 
+# $1 process of the download, $2 message, $3 size when done, $4... its folders
 watch_download() {
-  local dir="$1" target="$2" message="$3" pid="$4"
+  local pid="$1" message="$2" target="$3" dir="$ENGINE_DIR/checkpoints"
+  shift 3
   local base_b start_s pct eta
-  base_b="$(dir_bytes "$dir")"
+  base_b="$(part_bytes "$dir" "$@")"
   start_s="$(date +%s)"
   while kill -0 "$pid" 2>/dev/null; do
-    read -r pct eta <<<"$(download_progress "$base_b" "$(dir_bytes "$dir")" "$target" $(($(date +%s) - start_s)))"
+    read -r pct eta <<<"$(download_progress "$base_b" "$(part_bytes "$dir" "$@")" "$target" $(($(date +%s) - start_s)))"
     write_progress "weights" "$pct" "$eta" "$message" 1
     sleep 2
   done
@@ -172,25 +183,24 @@ if [[ $ENGINE -eq 1 ]]; then
   ok "Engine pinned at $PINNED ($ACTUAL_COMMIT)"
 
   # ── 4. Engine deps (uv sync is itself the idempotent check: ~1 s when satisfied) ──
-  [[ -d "$ENGINE_DIR/.venv" ]] || echo "Installing engine dependencies (uv sync — several minutes, ~1.2 GB)..."
+  [[ -d "$ENGINE_DIR/.venv" ]] || echo "Installing engine dependencies (uv sync — several minutes, 1.4 GB on a Mac)..."
   (cd "$ENGINE_DIR" && unset VIRTUAL_ENV && uv sync) || fail "uv sync failed"
   ok "Engine deps in sync"
 
-  # ── 5. Model weights (~9.4 GB on first run) ──────────────────────────────────
+  # ── 5. Model weights (15 GB in two parts: 10 GB, then 5 GB) ──────────────────
   WEIGHTS_OK=1
   for f in "acestep-v15-turbo/model.safetensors" "acestep-5Hz-lm-1.7B/model.safetensors" \
            "Qwen3-Embedding-0.6B/model.safetensors" "vae/diffusion_pytorch_model.safetensors"; do
     [[ -f "$ENGINE_DIR/checkpoints/$f" ]] || WEIGHTS_OK=0
   done
   if [[ $WEIGHTS_OK -eq 0 ]]; then
-    echo "Downloading model weights (~10 GB, one time — this is the long step)..."
-    write_progress "weights" 0 "null" "Downloading the music models (about 10 GB, one time)" 1
+    part_message="Downloading the music models, part 1 of 2 (10 of 15 GB, one time)"
+    echo "$part_message. This is the long step..."
     (
       cd "$ENGINE_DIR" && unset VIRTUAL_ENV && uv run acestep-download
     ) &
     download_pid=$!
-    watch_download "$ENGINE_DIR/checkpoints" $((10 * 1000 * 1000 * 1000)) \
-      "Downloading the music models (about 10 GB, one time)" "$download_pid"
+    watch_download "$download_pid" "$part_message" "$PART_1_BYTES" "${PART_1[@]}"
     wait "$download_pid" || \
       fail "model download failed — if it stalls, see the direct-download fallback in docs/DECISIONS.md"
   fi
@@ -200,14 +210,13 @@ if [[ $ENGINE -eq 1 ]]; then
   # Non-fatal: a failed download leaves Extend disabled and everything else working.
   BASE_WEIGHT="$ENGINE_DIR/checkpoints/acestep-v15-base/model.safetensors"
   if [[ ! -f "$BASE_WEIGHT" ]]; then
-    echo "Downloading acestep-v15-base (~4.7 GB) for Extend..."
-    write_progress "weights" 0 "null" "Downloading the extend model (about 4.7 GB)" 1
+    part_message="Downloading the music models, part 2 of 2 (5 of 15 GB): the model for Make it longer"
+    echo "$part_message..."
     (
       cd "$ENGINE_DIR" && unset VIRTUAL_ENV && uv run acestep-download -m acestep-v15-base
     ) &
     download_pid=$!
-    watch_download "$ENGINE_DIR/checkpoints" $((15 * 1000 * 1000 * 1000)) \
-      "Downloading the extend model (about 4.7 GB)" "$download_pid"
+    watch_download "$download_pid" "$part_message" "$PART_2_BYTES" "${PART_2[@]}"
     wait "$download_pid" || \
       warn "acestep-v15-base download failed — Extend stays unavailable until weights are present. Turbo forge still works."
   fi

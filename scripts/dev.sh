@@ -35,7 +35,8 @@ ENGINE_INIT_LM_MODEL="${ENGINE_INIT_LM_MODEL:-acestep-5Hz-lm-1.7B}"
 # Do not set ACESTEP_CONFIG_PATH2. A second slot would keep turbo and base
 # resident together. Extend swaps slot 1, then swaps back (ENGINE_NOTES §11).
 
-if [[ ! -d "$ENGINE_DIR/.venv" ]]; then
+# The same rule as cli/engine-installed.ts.
+if [[ ! -e "$ENGINE_DIR/.venv/bin/acestep-api" ]]; then
   echo "The music engine is not installed. Run the installer again: cd $(printf '%q' "$ROOT") && ./scripts/install.sh" >&2
   exit 1
 fi

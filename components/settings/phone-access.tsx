@@ -171,7 +171,7 @@ export function PhoneAccess() {
       <p className="mt-2 text-sm text-muted-foreground">
         {data.enabled
           ? "Turn off closes the door and forgets every paired phone. The next time needs a new scan."
-          : "Install Tailscale on this Mac and on the iPhone. Sign in to the same account. Then turn this on and scan the code."}
+          : "Install Tailscale on this computer and on the iPhone. Sign in to the same account. Then turn this on and scan the code."}
       </p>
       {data.error ? (
         <p className="mt-3 text-sm text-destructive" role="status">

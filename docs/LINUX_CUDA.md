@@ -10,10 +10,12 @@
 - **A system without curl and git, and without administrator rights:** the installer names the line to type, stops, and changes nothing. As root it installs the packages itself.
 - **The lines of the README**, as a normal user, with a stand-in for an old Node 18 on the system (a small script that gives that version) and a space in the name of the home folder. The installer brings its own Node 22 and pnpm.
 - **`wavesmith`** `start`, `status`, `open`, `doctor`, `stop` and `uninstall`. The page listens on 127.0.0.1 only. The Guide opens, a demo song is made, and `stop` leaves no process.
+- **The full installer** (without `--demo`): it says that the engine was never run on Linux and names the hosted engine. In a terminal it asks before it downloads, and "n" changes nothing. Nothing was downloaded for this test.
+- **A hosted engine, up to the choice in Settings:** the lines [below](#with-a-hosted-music-engine), with `ffmpeg`. No song was made with one.
 - **The installer again**, with the line the app shows, with songs in the library and the page of a failed setup still open. The songs stay. A copy without `.git` (a ZIP file) is used where it is.
 - **Its own Node:** the installer replaces an older private Node 22.13.0 with the newest 22, and keeps the old one when nodejs.org cannot be reached.
 - **Songs in `~/.local/share/wavesmith/data`**, set with `export DATA_DIR=...`: the installer refuses that folder. When it is set afterwards, `uninstall` with "n" to both questions keeps the songs.
-- **The questions of `uninstall`** in a terminal, answered after 4 seconds: "n" keeps the songs, and "y" deletes them and leaves the models.
+- **The questions of `uninstall`** in a terminal, answered after 4 seconds, with the size of each folder: "n" keeps the songs, and "y" deletes them and leaves the models. At the end it lists what it removed and what stays.
 - **A song library built for another Node**, with a damaged file in its place: `start` refuses, `doctor` names it, and the installer repairs it.
 - **`WAVESMITH_HOME` without a whole path** (`Wave2`, or `~/...` in quotes): the installer stops with a message.
 - **The engine's environment**, with a stand-in for the engine: no planning backend that only a Mac has.
@@ -51,7 +53,7 @@ Which folder it works on: `WAVESMITH_HOME` if that is set, otherwise the copy th
 
 **One copy for each account.** Two copies would share the command and the folder with Node and pnpm, so uninstalling one breaks the other. If that happened, run the installer in the copy that is left.
 
-Your songs (`DATA_DIR`) and the engine (`ENGINE_DIR`) cannot be in `~/.local/share/wavesmith` or `~/.local/state/wavesmith`, and neither can Wavesmith itself. Those two folders belong to the installer and the log, and uninstall removes them. The installer stops and says so. `~/Wavesmith-files` is a good place. In `.env`, write that folder as a whole path or with `$HOME`, not with `~`.
+Your songs (`DATA_DIR`) and the engine (`ENGINE_DIR`) cannot be in `~/.local/share/wavesmith` or `~/.local/state/wavesmith`, and neither can Wavesmith itself. Those two folders belong to the installer and the log, and uninstall removes Wavesmith's own files in them. Anything else in there would stay, but it is no place for your songs. The installer stops and says so. `~/Wavesmith-files` is a good place. In `.env`, write that folder as a whole path or with `$HOME`, not with `~`.
 
 ### What it puts where
 
@@ -81,13 +83,34 @@ wavesmith stop
 cd ~/Wavesmith && ./scripts/install.sh
 ```
 
-This adds `ffmpeg` and uv, and then runs `scripts/setup.sh`, with the same steps as on a Mac: ACE-Step 1.5 at the version in [ENGINE_NOTES.md](ENGINE_NOTES.md), its Python packages with `uv sync`, about 15 GB of models, and the audio tools. The engine's own `pyproject.toml` lists packages with CUDA for Linux on Intel, AMD and ARM processors.
+This adds `ffmpeg` and uv, and then runs `scripts/setup.sh`, with the same steps as on a Mac: ACE-Step 1.5 at the version in [ENGINE_NOTES.md](ENGINE_NOTES.md), its Python packages with `uv sync`, about 15 GB of models in two parts (10 GB to make songs, then 5 GB to make them longer), and the audio tools. On a Mac the Python packages take 1.4 GB; on Linux nobody has measured them. Before that, the installer says that the engine was never run on Linux. In a terminal it asks whether to go on. The engine's own `pyproject.toml` lists packages with CUDA for Linux on Intel, AMD and ARM processors.
 
 `ACESTEP_LM_BACKEND=mlx` is only set on a Mac, also by `wavesmith start`. Elsewhere the engine chooses `vllm` or `pt` by itself. Its installation notes use `pt` for AMD cards. To choose, set `ACESTEP_LM_BACKEND` in `.env`.
 
 You need NVIDIA's driver. Whether `uv sync` works with your driver is one of the things nobody has tried.
 
-**With a hosted music engine** (Settings → Engine) you do not need the local one. Install with `--demo`, delete `MOCK_ENGINE=1`, and start. Do not run the installer again after that, unless you want the engine.
+## With a hosted music engine
+
+A company makes the songs, with your own key, and charges you for each one ([what is sent where](PROVIDERS.md#hosted-music-engines-experimental)). You do not need the engine on this computer. You do need `ffmpeg`: Wavesmith checks each song with it, and without it no song is sent. `--demo` does not install it.
+
+```bash
+sudo apt-get update && sudo apt-get install -y ffmpeg
+cd ~/Wavesmith && ./scripts/install.sh --demo
+sed -i '/^MOCK_ENGINE=1$/d' .env
+```
+
+Then open a new terminal window, type `wavesmith start`, and choose the engine and paste your key in **Settings → Engine → Music engine**. If Wavesmith was running, type `wavesmith stop` first. `wavesmith update` updates this copy later. Do not run the installer again without `--demo`, unless you want the engine: it asks first.
+
+`--demo` leaves these out, so this does not work:
+
+| Not installed | What does not work |
+|---|---|
+| The engine and its models | **Regenerate a section**, **Make it longer**, **Enhance** |
+| `demucs` | **Split into parts** |
+| `basic-pitch` | **Make a notes file** |
+| The lyric aligner (`.venv-align`) | **Time the lyrics** |
+
+Only the full installer installs them, together with the engine.
 
 ## What Settings shows
 

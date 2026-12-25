@@ -93,7 +93,7 @@ function SetupScreen({ status }: { status: SetupView }) {
             {eta ? <span className="text-muted-foreground"> · {eta}</span> : null}
           </p>
           <p className="text-sm text-muted-foreground">
-            Leave this window open. The download continues on this Mac, and this page updates on its own.
+            Leave this window open. The download continues on the computer, and this page updates on its own.
           </p>
         </>
       )}

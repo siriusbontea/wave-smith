@@ -243,7 +243,7 @@ describe("the writing model", () => {
         const advice = adviseWriter(gb, [beside]);
         if (!advice.fits) {
           // What was tried, not a reserve larger than the computer.
-          expect(advice.reason).toContain("An 8B model (Granite 3.3) wrote lyrics in 24 seconds on a Mac with 32 GB.");
+          expect(advice.reason).toContain("In one run, an 8B model (Granite 3.3) wrote lyrics on a Mac with 32 GB.");
           expect(advice.reason).toContain("may be slow while a model writes");
           expect(advice.reason).not.toContain("sets aside");
           continue;
