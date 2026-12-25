@@ -9,7 +9,7 @@ import { desc, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { env } from "@/lib/env";
 import type { Song, Stem, MidiTrack } from "@/db/schema";
-import { parseStoredTimings, type LyricTimings } from "@/lib/lyrics/timings";
+import { parseStoredTimings, withTimedLyrics, type LyricTimings } from "@/lib/lyrics/timings";
 
 export interface SongDTO {
   id: string;
@@ -143,7 +143,12 @@ export interface SongPatch {
 export function updateSong(id: string, patch: SongPatch): SongDTO | null {
   const set: Partial<Song> = {};
   if (patch.title !== undefined) set.title = patch.title;
-  if (patch.lyrics !== undefined) set.lyrics = patch.lyrics;
+  if (patch.lyrics !== undefined) {
+    set.lyrics = patch.lyrics;
+    const row = db.select().from(schema.songs).where(eq(schema.songs.id, id)).get();
+    const timed = row && row.lyrics !== patch.lyrics ? withTimedLyrics(row.lyricTimings, row.lyrics) : null;
+    if (timed) set.lyricTimings = timed;
+  }
   if (patch.tags !== undefined) set.tags = JSON.stringify(patch.tags);
   if (patch.bpm !== undefined) set.bpm = patch.bpm;
   if (patch.keyScale !== undefined) set.keyScale = patch.keyScale;

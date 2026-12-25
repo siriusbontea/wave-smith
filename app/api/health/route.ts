@@ -24,6 +24,7 @@ import { engineInstalled } from "@/lib/engine/paths";
 import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
 import { forPhone, readShortDisk } from "@/lib/setup/memory-room";
 import { setupHint } from "@/lib/setup-hints";
+import { runningBuild } from "@/lib/setup/running-build";
 import { setupCommand } from "@/lib/setup/setup-command";
 
 export const dynamic = "force-dynamic"; // health must never be statically cached
@@ -137,6 +138,8 @@ export async function GET(req?: Request) {
     // Only for songs made here. Demo mode loads no engine.
     shortDisk: onMac ? short : forPhone(short),
     setupCommand: installer,
+    // For `wavesmith start`, which compares it with the build on the disk.
+    ...(onMac ? { build: runningBuild() } : {}),
     phone: { enabled: phoneOn, listening: phoneOn && phoneGatewayListening() },
     timestamp: Date.now(),
   };

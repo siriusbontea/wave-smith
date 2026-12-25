@@ -1025,7 +1025,8 @@ export class Queue {
     });
     db.update(schema.songs)
       .set({
-        lyricTimings: JSON.stringify(timings),
+        // With the words they belong to: the song's lyrics may be rewritten later.
+        lyricTimings: JSON.stringify({ ...timings, lyrics }),
         lrc: timingsToLrc(timings),
       })
       .where(eq(schema.songs.id, song.id))

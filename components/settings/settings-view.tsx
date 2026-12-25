@@ -6,6 +6,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
+import { Details, Fact } from "@/components/details";
+import { InfoTip } from "@/components/info-tip";
 import { ShortDiskWarning } from "@/components/short-disk";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +21,8 @@ import { ThisComputer, WritingModel } from "@/components/settings/this-computer"
 import { forge, withWavesmithHeaders } from "@/lib/client/api";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
+import { formatTime } from "@/lib/format";
+import type { LastGeneration } from "@/lib/queue/stats";
 
 type ConnectionModeName = "local" | "grok" | "grok-subscription" | "service";
 
@@ -37,7 +41,7 @@ interface SettingsResponse {
   musicEngine?: MusicEngineState;
   lyrics: { available: boolean; model: string };
   mockEngine: boolean;
-  measuredGenerationS: number | null;
+  lastGeneration: LastGeneration | null;
   extend?: { model: string; ready: boolean };
   connection?: {
     mode: ConnectionModeName;
@@ -67,6 +71,12 @@ function connectionLabel(connection: SettingsResponse["connection"]): string {
   return "local only";
 }
 
+function lastSong(last: LastGeneration | null): string {
+  if (!last) return "no song made here yet";
+  const songs = last.takes === 1 ? "1 song" : `${last.takes} songs`;
+  return `${formatTime(last.seconds)} min for ${songs} of ${formatTime(last.songSeconds)} min`;
+}
+
 function money(value: number): string {
   return `$${value.toFixed(2)}`;
 }
@@ -85,20 +95,21 @@ function SubscriptionStatus({
         Grok subscription (via Grok Build) uses the same weekly usage pool as Grok and Grok Build.
         Prompts go to xAI. Wavesmith does not read your Grok login file. The xAI API key is not used in this mode.
       </p>
-      <p>
-        {sub?.found
-          ? `Grok Build ${sub.version}${sub.path ? ` (${sub.path})` : ""}.`
-          : "Grok Build CLI was not found. Install it, then open Terminal and run grok login."}
-      </p>
+      {sub?.found ? null : <p>Grok Build was not found. Install it, then open Terminal and run <code>grok login</code>.</p>}
       <p>
         If lyrics say you are not signed in, open Terminal and run <code>grok login</code>.
       </p>
-      <p data-testid="grok-usage">
-        Grok subscription usage today: {today?.requests ?? 0} requests, {today?.totalTokens ?? 0} tokens,{" "}
-        {money(today?.costUsd ?? 0)}. This session: {session?.requests ?? 0} requests,{" "}
-        {session?.totalTokens ?? 0} tokens, {money(session?.costUsd ?? 0)}. Includes every writing request and a
-        successful doctor --deep probe.
-      </p>
+      <Details>
+        {sub?.found ? (
+          <p className="break-words">{`Grok Build ${sub.version}${sub.path ? ` (${sub.path})` : ""}.`}</p>
+        ) : null}
+        <p data-testid="grok-usage">
+          Grok subscription usage today: {today?.requests ?? 0} requests, {today?.totalTokens ?? 0} tokens,{" "}
+          {money(today?.costUsd ?? 0)}. This session: {session?.requests ?? 0} requests,{" "}
+          {session?.totalTokens ?? 0} tokens, {money(session?.costUsd ?? 0)}. Includes every writing request and a
+          successful doctor --deep probe.
+        </p>
+      </Details>
     </div>
   );
 }
@@ -203,41 +214,40 @@ export function SettingsView() {
           <MusicEngine state={data.musicEngine} demo={data.mockEngine} save={patchSettings} />
         ) : null}
         <dl className="mt-3 grid gap-2 text-sm">
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">Status</dt>
-            <dd className="capitalize">{hosted ? (hosted.problem ? "No key" : "Key set") : data.engine.state}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">Model</dt>
-            <dd>{data.engine.loadedModel ?? "—"}</dd>
-          </div>
+          <Fact name="Status">
+            <span className="capitalize">{hosted ? (hosted.problem ? "No key" : "Key set") : data.engine.state}</span>
+          </Fact>
           {hosted ? null : (
-            <>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">LM</dt>
-                <dd>{data.engine.loadedLmModel ?? "—"}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Extend model</dt>
-                <dd>
-                  {data.mockEngine
-                    ? `${data.extend?.model ?? "acestep-v15-base"} (demo — weights not loaded)`
-                    : data.extend?.ready
-                      ? `${data.extend.model} on disk`
-                      : `${data.extend?.model ?? "acestep-v15-base"} not downloaded`}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-muted-foreground">Measured gen time</dt>
-                <dd>
-                  {data.measuredGenerationS == null
-                    ? "Not measured on this computer"
-                    : `~${data.measuredGenerationS}s per 30s song`}
-                </dd>
-              </div>
-            </>
+            <Fact
+              name="Last song took"
+              tip={
+                <InfoTip about="the time of the last song">
+                  From the start of the work until the song was saved. The first song after a start takes longer, because the
+                  music engine loads its models first.
+                </InfoTip>
+              }
+            >
+              <span data-testid="last-generation">{lastSong(data.lastGeneration)}</span>
+            </Fact>
           )}
         </dl>
+        <Details className="mt-3">
+          <dl className="grid gap-2" data-testid="engine-details">
+            <Fact name="Music model">{data.engine.loadedModel ?? "none loaded"}</Fact>
+            {hosted ? null : (
+              <>
+                <Fact name="Planning model">{data.engine.loadedLmModel ?? "none loaded"}</Fact>
+                <Fact name="Model for Make it longer">
+                  {data.mockEngine
+                    ? `${data.extend?.model ?? "acestep-v15-base"} (demo, not loaded)`
+                    : data.extend?.ready
+                      ? `${data.extend.model}, on this computer`
+                      : `${data.extend?.model ?? "acestep-v15-base"}, not downloaded`}
+                </Fact>
+              </>
+            )}
+          </dl>
+        </Details>
         {data.mockEngine ? (
           <p className="mt-3 text-sm text-amber-950 dark:text-amber-100" role="status">
             Demo mode is on. Songs are a sample clip, not music this computer generated.
@@ -275,9 +285,8 @@ export function SettingsView() {
       <section className="rounded-xl border bg-card p-4" data-testid="connection-settings">
         <h2 className="font-medium">Connection</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          This is about writing: lyrics, a fuller description, and title ideas. Local only is the default and works with
-          no network and no key. Grok hybrid can draft lyrics and a tempo, key, and structure, and so can another service with your own key. These
-          only write words. Music engine, above, decides where the song is made.
+          Who writes words for you: lyrics, a fuller description and title ideas. Local only needs no network and no key.
+          Where the song itself is made is chosen above, under Music engine.
         </p>
         {onPhone ? (
           <p className="mt-4 text-sm text-muted-foreground">
@@ -287,7 +296,13 @@ export function SettingsView() {
         ) : (
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <div className="grid gap-1.5">
-            <Label htmlFor="connection-mode">Mode</Label>
+            <div className="flex items-center gap-1">
+              <Label htmlFor="connection-mode">Mode</Label>
+              <InfoTip about="the mode">
+                Local only: the writer on this computer. Grok hybrid: Grok drafts the lyrics, tempo, key and structure with your
+                xAI key. Grok subscription: the same through your Grok plan. Another service: a company or server you choose.
+              </InfoTip>
+            </div>
             <Select
               value={data.connection?.mode ?? "local"}
               onValueChange={(v) => connectionMutation.mutate({ connectionMode: v })}
@@ -304,7 +319,12 @@ export function SettingsView() {
             </Select>
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="lyrics-policy">Lyrics</Label>
+            <div className="flex items-center gap-1">
+              <Label htmlFor="lyrics-policy">Lyrics</Label>
+              <InfoTip about="the lyrics choice">
+                Unrestricted uses only the writer on this computer, because a company’s service may refuse some lyrics.
+              </InfoTip>
+            </div>
             <Select
               value={data.connection?.lyricsPolicy ?? "standard"}
               onValueChange={(v) => connectionMutation.mutate({ lyricsPolicy: v })}
@@ -353,16 +373,20 @@ export function SettingsView() {
           <p className="mt-4 text-sm text-muted-foreground">
             The API key stays on the computer. It is not sent to this phone.
           </p>
-        ) : data.connection?.mode === "service" ? null : (
+        ) : data.connection?.mode !== "grok" ? null : (
         <div className="mt-4 grid gap-1.5">
-          <Label htmlFor="xai-key">xAI API key</Label>
+          <div className="flex items-center gap-1">
+            <Label htmlFor="xai-key">xAI API key</Label>
+            <InfoTip about="the xAI key">
+              A password that lets Wavesmith use your account at xAI, the company behind Grok. xAI charges that account.
+            </InfoTip>
+          </div>
           <p className="text-xs text-muted-foreground">
-            {data.connection?.grokKeySource === "env"
+            {data.connection.grokKeySource === "env"
               ? "Using XAI_API_KEY from the environment. A key saved here is ignored until that variable is unset."
-              : data.connection?.grokConfigured
-                ? "A key is saved on this computer (data/xai-api-key). It is never shown again."
-                : "Optional. Not stored in git."}
-            {data.connection?.grokModel ? ` Model: ${data.connection.grokModel}.` : ""}
+              : data.connection.grokConfigured
+                ? "A key is saved on this computer. It is never shown again."
+                : "The key is kept in a file on this computer and is never shown again."}
           </p>
           <div className="flex flex-wrap gap-2">
             <Input
@@ -391,6 +415,9 @@ export function SettingsView() {
               </Button>
             ) : null}
           </div>
+          <Details>
+            <p>The key is kept in the file xai-api-key in the data folder. The model is {data.connection.grokModel}.</p>
+          </Details>
         </div>
         )}
         {!onPhone && data.connection?.service ? (
@@ -401,14 +428,19 @@ export function SettingsView() {
               selectedEngine === "lyria" ? "gemini" : null,
             ]}
             elevenLabs={selectedEngine === "elevenlabs" ? null : (data.musicEngine?.keys?.elevenlabs.saved ?? null)}
-            xaiSaved={data.connection.mode === "service" && data.connection.grokKeySource === "file"}
+            xaiSaved={data.connection.mode !== "grok" && data.connection.grokKeySource === "file"}
             save={patchSettings}
           />
         ) : null}
       </section>
 
       <section className="rounded-xl border bg-card p-4">
-        <h2 className="font-medium">Lyrics LLM (Ollama)</h2>
+        <h2 className="flex items-center gap-1 font-medium">
+          Writer on this computer
+          <InfoTip about="the writer on this computer">
+            It writes lyrics without the internet. It needs Ollama, a free program that runs writing models on a computer.
+          </InfoTip>
+        </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           {data.mockEngine
             ? "Demo writer. Ollama is not connected."
@@ -424,39 +456,36 @@ export function SettingsView() {
       <section className="rounded-xl border bg-card p-4">
         <h2 className="font-medium">Storage</h2>
         <dl className="mt-3 grid gap-2 text-sm">
-          {data.paths ? (
-            <>
-              <div className="flex min-w-0 justify-between gap-4">
-                <dt className="shrink-0 text-muted-foreground">Data directory</dt>
-                <dd className="truncate font-mono text-xs">{data.paths.dataDir}</dd>
-              </div>
-              <div className="flex min-w-0 justify-between gap-4">
-                <dt className="shrink-0 text-muted-foreground">Audio directory</dt>
-                <dd className="truncate font-mono text-xs">{data.paths.audioDir}</dd>
-              </div>
-            </>
-          ) : null}
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">Audio on disk</dt>
-            <dd>{formatBytes(data.storage.audioBytes)}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">Database</dt>
-            <dd>{formatBytes(data.storage.dbBytes)}</dd>
-          </div>
+          <Fact name="Songs">{formatBytes(data.storage.audioBytes)}</Fact>
+          <Fact name="Library list">{formatBytes(data.storage.dbBytes)}</Fact>
         </dl>
-        <div className="mt-4 flex gap-2">
-          <a href="/api/library/export" download>
-            <Button variant="outline" size="sm">Export library</Button>
-          </a>
-        </div>
+        {data.paths ? (
+          <Details className="mt-3" label="Where the files are">
+            <p>
+              Data folder: <span className="font-mono text-xs break-all text-foreground">{data.paths.dataDir}</span>
+            </p>
+            <p>
+              Sound files: <span className="font-mono text-xs break-all text-foreground">{data.paths.audioDir}</span>
+            </p>
+          </Details>
+        ) : null}
       </section>
 
-      <section className="rounded-xl border border-destructive/40 bg-card p-4">
-        <h2 className="font-medium text-destructive">Danger zone</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Delete individual songs from the song view. Export your library JSON before making bulk changes.
-        </p>
+      <section className="rounded-xl border bg-card p-4" data-testid="backup">
+        <h2 className="font-medium">Backup and deleting</h2>
+        <div className="mt-1 grid gap-2 text-sm text-muted-foreground">
+          <p>
+            To back up your songs, stop Wavesmith and copy the whole data folder. It holds the sound and the list. Keys you
+            saved are in it too, so keep the copy private.
+          </p>
+          <p>Export library saves only the list, with titles, lyrics and song details. There is no sound in it, so it is no backup.</p>
+          <p>To delete a song, open it in the Library. It is then gone for good.</p>
+        </div>
+        <Button variant="outline" size="sm" className="mt-4" asChild>
+          <a href="/api/library/export" download>
+            Export library
+          </a>
+        </Button>
       </section>
     </div>
   );

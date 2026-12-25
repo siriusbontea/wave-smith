@@ -14,6 +14,9 @@
  */
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  // First: an update may replace the build at any time.
+  const { noteRunningBuild } = await import("@/lib/setup/running-build");
+  noteRunningBuild();
   const { installPeerStamp } = await import("@/lib/phone/peer-stamp");
   installPeerStamp();
   const { ensureGatewaySecret } = await import("@/lib/phone/secret");

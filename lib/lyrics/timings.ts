@@ -25,6 +25,8 @@ export interface LyricTimings {
   /** "aligned" is the local Whisper aligner. "mock" is demo mode only. */
   source: "aligned" | "mock";
   lines: LineTiming[];
+  /** The lyrics that were timed, tags included. Missing on times stored by an earlier version. */
+  lyrics?: string;
 }
 
 const TAG_LINE =
@@ -41,6 +43,24 @@ export function singableLines(lyrics: string): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !TAG_LINE.test(line));
+}
+
+/** A line as it is compared: letters, numbers and single spaces. */
+export function normalizeLine(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Are these the lyrics that were timed? Only when their lines are the timed lines, one by one.
+ * As many lines is no proof: words can be rewritten, and lines moved from one section to another.
+ */
+export function areTimedLyrics(lyrics: string, timed: LineTiming[]): boolean {
+  const lines = singableLines(lyrics);
+  return lines.length === timed.length && lines.every((line, i) => normalizeLine(line) === normalizeLine(timed[i]!.text));
 }
 
 function clampSpan(start: number, end: number, durationS: number): { startS: number; endS: number } {
@@ -234,7 +254,7 @@ export function parseStoredTimings(raw: string | null | undefined, durationS: nu
     if (!parsed || typeof parsed !== "object") return null;
     const source = (parsed as { source?: unknown }).source;
     if (source !== "aligned" && source !== "mock") return null;
-    const linesRaw = (parsed as { lines?: unknown }).lines;
+    const { lines: linesRaw, lyrics } = parsed as { lines?: unknown; lyrics?: unknown };
     if (!Array.isArray(linesRaw)) return null;
     const lines: LineTiming[] = [];
     for (const entry of linesRaw) {
@@ -276,10 +296,21 @@ export function parseStoredTimings(raw: string | null | undefined, durationS: nu
     if (lines.length === 0) return null;
     // An earlier version kept times that were not heard, without a mark. The same rule sorts them out here.
     const kept = source === "aligned" ? keepHeardLines(lines, durationS) : lines;
-    return kept && { source, lines: kept };
+    return kept && { source, lines: kept, ...(typeof lyrics === "string" ? { lyrics } : {}) };
   } catch {
     return null;
   }
+}
+
+/**
+ * Before new lyrics are saved: keeps the old ones with the times, because the times
+ * belong to them. Null when there is nothing to keep, or they are not proven to be the ones that were timed.
+ */
+export function withTimedLyrics(raw: string | null, lyrics: string | null): string | null {
+  const timings = parseStoredTimings(raw);
+  if (!raw || !lyrics || !timings || timings.lyrics !== undefined) return null;
+  if (!areTimedLyrics(lyrics, timings.lines)) return null;
+  return JSON.stringify({ ...(JSON.parse(raw) as object), lyrics });
 }
 
 /** Standard LRC, one timestamp per sung line. */

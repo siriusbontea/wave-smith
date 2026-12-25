@@ -9,6 +9,7 @@
 # Optional steps (Ollama) are non-fatal: they warn and continue.
 #
 #   --no-engine   only the app: no engine, models, stems, MIDI or aligner. install.sh --demo uses it.
+#   WAVESMITH_INSTALLER=1   set by install.sh, which has more to do after this.
 set -uo pipefail
 # The Hugging Face downloader reports usage unless told not to. Settings downloads models the same way.
 export HF_HUB_DISABLE_TELEMETRY=1
@@ -67,7 +68,8 @@ NODE
 
 # WAVESMITH_PROGRESS_BEGIN
 # The two parts of the models: what each puts in the checkpoints folder, and its size when done.
-# Sizes: du of each on 2026-12-24 (docs/ENGINE_NOTES.md). Unfinished files wait in a .cache beside them.
+# Sizes from du on 2026-12-24 (docs/ENGINE_NOTES.md): part 1 was measured by itself. Part 2 is what the whole
+# engine folder had left after part 1, the programs and the environment. Unfinished files wait in a .cache beside them.
 # Only these folders are measured, so other models do not count, and neither does the other part.
 PART_1=(acestep-v15-turbo acestep-5Hz-lm-1.7B Qwen3-Embedding-0.6B vae .cache)
 PART_1_BYTES=10092000000
@@ -317,4 +319,9 @@ fi
 
 write_progress "done" 100 "null" "Setup finished" 0
 echo
-ok "Setup complete. Run: wavesmith start"
+if [[ "${WAVESMITH_INSTALLER:-}" == "1" ]]; then
+  # scripts/install.sh still builds the app, and says itself when Wavesmith can be started.
+  ok "The parts of the app are ready. The installer is not finished yet."
+else
+  ok "Setup complete. Run: wavesmith start"
+fi

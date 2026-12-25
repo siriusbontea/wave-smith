@@ -2,9 +2,9 @@
  * components/library/section-editor.tsx — section timeline.
  *
  * Regenerate is a turbo repaint of one time range. Extend loads the base
- * model and runs complete, then restores turbo. Cuts follow stored word
- * timings when they still match the lyrics, and tag estimates otherwise.
- * Vocal-only swap is not offered — repaint rewrites the whole range.
+ * model and runs complete, then restores turbo. A section keeps the cut of its
+ * timed lines while its words are rewritten; without one the page says how the
+ * section is placed (lib/songs/sections.ts). Vocal-only swap is not offered — repaint rewrites the whole range.
  */
 "use client";
 
@@ -25,18 +25,42 @@ import { formatTime } from "@/lib/format";
 import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { detectLyricsLanguage, VOCAL_LANGUAGE_LABELS, VOCAL_LANGUAGES, type VocalLanguage } from "@/lib/lyrics/language";
 import { setupHint } from "@/lib/setup-hints";
-import type { LyricTimings } from "@/lib/lyrics/timings";
+import { singableLines, type LyricTimings } from "@/lib/lyrics/timings";
 import { LONGER_DISK_GB, LONGER_ROOM_GB, TESTED_MAC_GB } from "@/lib/setup/room-limits";
-import { replaceSectionBody, sectionsForTimeline } from "@/lib/songs/sections";
+import { piecesAt, sectionsForTimeline, tidyLyrics, type PlacedSection, type SectionPlace } from "@/lib/songs/sections";
 
 const LANGUAGE_OPTIONS: VocalLanguage[] = [...VOCAL_LANGUAGES].sort((a, b) =>
   VOCAL_LANGUAGE_LABELS[a].localeCompare(VOCAL_LANGUAGE_LABELS[b]),
 );
 
+/** What a section says when its cut is not one that was heard. "tags" is said once, at the top. */
+const PLACE_NOTES: Partial<Record<SectionPlace, string>> = {
+  unheard: "No line of this section was heard clearly, so its time is a guess between the lines around it.",
+  "no-words": "Nothing was timed in this section, so its time is estimated from the lyric tags.",
+  "not-found":
+    "The sections have changed since the lyrics were timed, and Wavesmith can't tell where this one is in the recording. Its time is estimated from the lyric tags. If these words are sung in the recording, save the lyrics and time them again.",
+};
+
+/** The section being typed in, with the lyrics around it. */
+interface Draft {
+  index: number;
+  before: string;
+  text: string;
+  after: string;
+  /** The whole lyrics it made. When they are no longer these, the draft is over. */
+  lyrics: string;
+}
+
+/** The recording still has the words that were timed, whatever the box says. */
+function wordsChanged(section: PlacedSection): boolean {
+  return singableLines(section.body).join("\n") !== (section.lines ?? []).map((line) => line.text.trim()).join("\n");
+}
+
 export function SectionEditor({
   songId,
   durationS,
   lyrics,
+  savedLyrics,
   timings,
   onLyricsChange,
   lyricsDirty,
@@ -45,6 +69,8 @@ export function SectionEditor({
   songId: string;
   durationS: number | null;
   lyrics: string;
+  /** As stored with the song, so without the edits on the page. */
+  savedLyrics: string;
   timings: LyricTimings | null;
   onLyricsChange: (next: string) => void;
   lyricsDirty?: boolean;
@@ -62,9 +88,20 @@ export function SectionEditor({
   const [knownEditIds, setKnownEditIds] = useState<Set<string> | null>(null);
   const held = useHeldSubmit();
   const timeline = useMemo(
-    () => sectionsForTimeline(lyrics, durationS ?? 0, timings),
-    [lyrics, durationS, timings],
+    () => sectionsForTimeline(lyrics, durationS ?? 0, timings, savedLyrics),
+    [lyrics, durationS, timings, savedLyrics],
   );
+  // The box shows what was typed, and not the section read back out of the lyrics:
+  // reading back loses the space or the new line that was typed last.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const typing = draft?.lyrics === lyrics ? draft : null;
+  const typeInSection = (index: number, text: string) => {
+    const around = typing?.index === index ? typing : piecesAt(lyrics, index);
+    if (!around) return;
+    const next = around.before + text + around.after;
+    setDraft({ index, before: around.before, text, after: around.after, lyrics: next });
+    onLyricsChange(next);
+  };
   const sections = timeline.sections;
 
   const { data: jobs } = useQuery({
@@ -162,16 +199,19 @@ export function SectionEditor({
 
   const busy = editMutation.isPending || held.busy || !!active || alignMutation.isPending || !!alignJob;
   const canEdit = durationS != null && durationS > 0 && !busy && !hostedId;
-  // A section without lines of its own keeps the estimate from the lyric tags.
   const guessedLines = sections.flatMap((section) => section.lines ?? []).some((line) => line.estimated);
   const timingNote =
-    timeline.source === "aligned"
-      ? guessedLines
-        ? "Cuts follow the timed vocal, except at lines marked “estimated”: those were not heard clearly, so their times are a guess between the lines around them."
-        : "Cuts follow the timed vocal."
-      : timeline.source === "mock"
-        ? "These times are a rough estimate, not a real alignment."
-        : "Cuts are estimated from the lyric tags until you time the lyrics.";
+    timeline.source === "mock"
+      ? "These times are a rough estimate, not a real alignment."
+      : timeline.source === "estimated"
+        ? timings
+          ? "The lyrics have changed too much since they were timed, so cuts are estimated from the lyric tags."
+          : "Cuts are estimated from the lyric tags until you time the lyrics."
+        : sections.some((section) => section.place !== "heard")
+          ? "Cuts follow the timed vocal only in sections where a line was heard. The others say how they are placed."
+          : guessedLines
+            ? "Cuts follow the timed vocal, except at lines marked “estimated”: those were not heard clearly, so their times are a guess between the lines around them."
+            : "Cuts follow the timed vocal.";
   const freshEdit =
     finished && knownEditIds && !knownEditIds.has(finished.id) && dismissedEdit !== finished.id
       ? finished
@@ -276,7 +316,8 @@ export function SectionEditor({
       </div>
       <ol className="mt-4 flex flex-col gap-3">
         {sections.map((section) => (
-          <li key={`${section.index}-${section.label}`} className="rounded-lg border p-3">
+          // By place alone: a renamed tag must not take the box away from under the cursor.
+          <li key={section.index} className="rounded-lg border p-3" data-testid={`section-${section.index}-card`}>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <p className="text-sm font-medium">{section.label}</p>
               <p className="text-xs tabular-nums text-muted-foreground">
@@ -288,9 +329,19 @@ export function SectionEditor({
                 No [verse] / [chorus] tags yet, so this rewrites the middle and keeps the intro and ending.
               </p>
             ) : null}
+            {PLACE_NOTES[section.place] ? (
+              <p className="mt-1 text-xs text-muted-foreground" data-testid="section-place">
+                {PLACE_NOTES[section.place]}
+              </p>
+            ) : null}
             {timeline.source === "mock" || section.lines?.some((line) => line.estimated) ? (
               <p id={`estimate-${section.index}`} className="sr-only">
                 These word times are estimates, not measured.
+              </p>
+            ) : null}
+            {section.lines && wordsChanged(section) ? (
+              <p className="mt-2 text-xs text-muted-foreground" data-testid="sung-now">
+                Sung here in the recording now:
               </p>
             ) : null}
             {section.lines && section.lines.length > 0 ? (
@@ -359,11 +410,11 @@ export function SectionEditor({
             </Label>
             <Textarea
               id={`section-${section.index}`}
-              value={section.body}
+              value={typing?.index === section.index ? typing.text : (piecesAt(lyrics, section.index)?.body ?? section.body)}
               rows={4}
               className="mt-1 font-mono text-sm"
               dir="auto"
-              onChange={(e) => onLyricsChange(replaceSectionBody(lyrics, section.index, e.target.value))}
+              onChange={(e) => typeInSection(section.index, e.target.value)}
             />
             <Button
               className="mt-2"
@@ -377,10 +428,10 @@ export function SectionEditor({
                   .run(`repaint-${section.index}`, (key) =>
                     editMutation.mutateAsync({
                       action: "repaint",
-                      lyrics,
+                      lyrics: tidyLyrics(lyrics),
                       startS: section.startS,
                       endS: section.endS,
-                      sectionLabel: section.label,
+                      sectionLabel: section.label.slice(0, 40),
                       vocalLanguage: language,
                       idempotencyKey: key,
                     }),
@@ -400,11 +451,15 @@ export function SectionEditor({
           Add 15 or 30 more seconds onto the end. This takes longer than a new song, because a second music model has to be
           loaded first.
         </p>
-        {hostedId ? null : (
+        {hostedId ? null : health?.shortDisk ? (
           <p className="mt-1 text-sm text-muted-foreground" data-testid="extend-needs">
             On one Mac with {TESTED_MAC_GB} GB of memory and a slow external disk, 15 more seconds took 7 minutes right after a
             start, and for a while {LONGER_DISK_GB} GB of the startup disk. Another try began with 41 GB free there and was
             stopped, because that disk was filling up. So keep {LONGER_ROOM_GB} GB free.
+          </p>
+        ) : (
+          <p className="mt-1 text-sm text-muted-foreground" data-testid="extend-needs">
+            It can take several minutes, and it needs free space on the startup disk.
           </p>
         )}
         <details className="mt-2 text-sm text-muted-foreground">
@@ -413,6 +468,13 @@ export function SectionEditor({
             This uses another model of the same size, then switches back. If the
             new file is not longer, nothing is saved.
           </p>
+          {hostedId || health?.shortDisk ? null : (
+            <p className="mt-1" data-testid="extend-measured">
+              On one Mac with {TESTED_MAC_GB} GB of memory and a slow external disk, 15 more seconds took 7 minutes right after
+              a start, and for a while {LONGER_DISK_GB} GB of the startup disk. On such a Mac, keep {LONGER_ROOM_GB} GB
+              free.
+            </p>
+          )}
         </details>
         {health && !baseReady && !hostedId ? (
           <div className="mt-2 text-sm" role="status">
@@ -459,8 +521,7 @@ export function SectionEditor({
             data-testid="extend-song"
             disabled={!canEdit || !baseReady}
             onClick={() => {
-              const extra = extendText.trim();
-              const next = lyrics.trim() && extra ? `${lyrics.trim()}\n${extra}` : lyrics.trim() || extra;
+              const next = [tidyLyrics(lyrics), tidyLyrics(extendText)].filter(Boolean).join("\n");
               void held
                 .run("extend", (key) =>
                   editMutation.mutateAsync({

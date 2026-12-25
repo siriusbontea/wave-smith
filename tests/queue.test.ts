@@ -23,6 +23,7 @@ import { DEMO_EDIT_NOTE } from "@/lib/songs/extend-check";
 import { DEMO_CLIP_DURATION_S } from "@/lib/engine/mock";
 import { env } from "@/lib/env";
 import { mockTimings } from "@/lib/lyrics/timings";
+import { updateSong } from "@/lib/songs/queries";
 import heard from "./fixtures/aligner-answers.json";
 import { PATIENCE_MS, waitFor } from "./wait";
 
@@ -713,6 +714,19 @@ describe("Queue (mock engine)", () => {
     const timings = JSON.parse(row.lyricTimings ?? "{}") as { source: string; lines: unknown[] };
     expect(timings.source).toBe("mock");
     expect(timings.lines.length).toBe(2);
+  });
+
+  it("the times remember the lyrics they were heard with, also after the words are saved again", async () => {
+    const parent = insertParentSong();
+    await waitForJob(queue.enqueue("align", { songId: parent.id, vocalLanguage: "en" }));
+    const stored = () => {
+      const row = db.select().from(schema.songs).where(eq(schema.songs.id, parent.id)).get()!;
+      return (JSON.parse(row.lyricTimings ?? "{}") as { lyrics?: string }).lyrics;
+    };
+    expect(stored()).toBe("[verse]\nNeon\n[chorus]\nDrive");
+    updateSong(parent.id, { lyrics: "[verse]\nNeon rain\n[chorus]\nDrive" });
+    updateSong(parent.id, { lyrics: "[verse]\nNeon snow\n[chorus]\nDrive" });
+    expect(stored()).toBe("[verse]\nNeon\n[chorus]\nDrive");
   });
 });
 

@@ -65,7 +65,7 @@ Your songs (`DATA_DIR`) and the engine (`ENGINE_DIR`) cannot be in `~/.local/sha
 | `~/.local/state/wavesmith` | The log and the process numbers |
 | `~/.profile`, `~/.bashrc` | Two lines that put `~/.local/bin` on the PATH. Also `~/.zshrc`, `~/.bash_profile` and `~/.bash_login` if you use them |
 
-`wavesmith uninstall` removes all of these except the first. From the folders in `~/.local/share` and `~/.local/state` it removes only what Wavesmith put there. Anything else stays, and is named. pnpm keeps downloaded packages in `~/.local/share/pnpm`, which other projects may use too, so that stays.
+`wavesmith uninstall` removes all of these except the first. From the folders in `~/.local/share` and `~/.local/state` it removes only what Wavesmith put there. Anything else stays, and is named. pnpm keeps downloaded packages in `~/.local/share/pnpm`, which other projects may use too, so that stays, like the downloads of uv. At the end uninstall names these folders with their size.
 
 ### What is checked before it runs
 

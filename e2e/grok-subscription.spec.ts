@@ -18,8 +18,7 @@ test("settings offers Grok subscription and keeps the API-key mode separate", as
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(panel).toBeVisible();
-  const cloudArtifacts = "/opt/cursor/artifacts";
-  const shotDir = fs.existsSync(cloudArtifacts) ? cloudArtifacts : path.join(process.cwd(), "test-results");
+  const shotDir = path.join(process.cwd(), "test-results");
   fs.mkdirSync(shotDir, { recursive: true });
   await page.screenshot({
     path: path.join(shotDir, "grok-subscription-settings.png"),

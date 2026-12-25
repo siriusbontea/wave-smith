@@ -11,6 +11,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { Details, Fact } from "@/components/details";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -70,18 +71,20 @@ function Computer({ data, change, hosted }: { data: SystemReport; change: Change
         <Fact name="Chip">{data.chip}</Fact>
         <Fact name="Memory">{Math.round(data.memoryGb)} GB</Fact>
         {data.gpu.kind === "apple" ? null : <Fact name="Graphics card">{data.gpu.name}</Fact>}
-        <Fact name="Memory for models">
-          {estimate
-            ? engine.usableGb > 0
-              ? `about ${engine.usableGb.toFixed(1)} GB (estimate)`
-              : "unknown"
-            : `${engine.usableGb.toFixed(1)} GB, checked by the music engine`}
-        </Fact>
       </dl>
-
-      <p className="mt-2 text-xs text-muted-foreground" data-testid="memory-figures">
-        {MEMORY_FIGURES}
-      </p>
+      <Details className="mt-3" label="Details about memory">
+        <dl className="grid gap-2">
+          <Fact name="Memory for models">
+            {estimate
+              ? engine.usableGb > 0
+                ? `about ${engine.usableGb.toFixed(1)} GB (estimate)`
+                : "unknown"
+              : `${engine.usableGb.toFixed(1)} GB, checked by the music engine`}
+          </Fact>
+        </dl>
+        <p data-testid="memory-figures">{MEMORY_FIGURES}</p>
+        <p>{engine.reason}</p>
+      </Details>
 
       <div className="mt-4 grid gap-1 text-sm" data-testid="planning-advice" data-source={engine.source}>
         <p className="font-medium">
@@ -96,7 +99,6 @@ function Computer({ data, change, hosted }: { data: SystemReport; change: Change
             </span>
           ) : null}
         </p>
-        <p className="text-muted-foreground">{engine.reason}</p>
         {estimate ? (
           <p className="text-muted-foreground">
             {data.demo
@@ -111,6 +113,7 @@ function Computer({ data, change, hosted }: { data: SystemReport; change: Change
       <h4 className="mt-5 text-sm font-medium">Planning model</h4>
       <p className="mt-1 text-sm text-muted-foreground">
         It reads your description before any sound is made, and writes the lyrics when the Lyrics box is empty.
+        A larger one knows more about styles and is slower.
         {hosted ? ` ${hosted} makes new songs now and does not use it.` : ""}
       </p>
       <ul className="mt-3 grid gap-2">
@@ -339,15 +342,6 @@ export function WritingModel() {
         Ollama downloads these from its own library. Wavesmith suggests none of the four: only their sizes were looked up,
         and we did not try them.
       </p>
-    </div>
-  );
-}
-
-function Fact({ name, children }: { name: string; children: React.ReactNode }) {
-  return (
-    <div className="flex justify-between gap-4">
-      <dt className="text-muted-foreground">{name}</dt>
-      <dd className="text-right">{children}</dd>
     </div>
   );
 }

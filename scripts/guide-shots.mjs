@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
- * scripts/guide-shots.mjs — takes every picture in the Guide (app/guide).
+ * scripts/guide-shots.mjs — takes every picture in the Guide (app/guide), and those in the README.
  *
  *   wavesmith stop               if Wavesmith runs from this folder
  *   pnpm build                   once, and again after a screen has changed
- *   pnpm guide:shots
+ *   pnpm guide:shots             the Guide's, into public/guide
+ *   pnpm guide:shots --readme    the README's, into docs/screenshots
  *
  * Starts its own copy of the built app in demo mode on 127.0.0.1:3190, with a
  * new library in a temporary folder (TMPDIR), and removes both at the end. It
  * never touches your songs, needs no engine and no network, and can be run
- * again at any time. The pictures in public/guide are replaced only after all
- * of them were taken. PLAYWRIGHT_BROWSERS_PATH is respected.
+ * again at any time. The pictures are replaced only after all of them were taken. PLAYWRIGHT_BROWSERS_PATH is respected.
  *
  * A build replaces the one a running Wavesmith is using, so stop that first.
  *
@@ -20,7 +20,9 @@
  *
  * Pictures: dark, 2x, with their sizes in public/guide/manifest.json, which the
  * page reads. To add one: take it here, run this, then use its name in
- * app/guide/page.tsx.
+ * app/guide/page.tsx. The README's show whole windows, dark and light, in their own
+ * sizes. phone-pair.png is not taken here: that page comes from the phone door, which
+ * stays closed.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -33,7 +35,8 @@ import QRCode from "qrcode";
 import { advisePlanning, describeInUse, downloadRefusal, engineTierFor, largerThanSuggested } from "../lib/setup/recommend.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const OUT = path.join(ROOT, "public", "guide");
+const README = process.argv.includes("--readme");
+const OUT = README ? path.join(ROOT, "docs", "screenshots") : path.join(ROOT, "public", "guide");
 const PORT = 3190;
 const BASE = `http://127.0.0.1:${PORT}`;
 /** The width where the library has four columns and every page is one column. */
@@ -164,8 +167,25 @@ async function fillLibrary() {
 // ── Pictures ────────────────────────────────────────────────────────────────
 
 const manifest = {};
-/** Text that must not be in a picture: this computer's names and folders. */
-const PRIVATE = [os.homedir(), work, os.tmpdir(), "/Users/", "/home/", os.hostname().split(".")[0]].filter((s) => s.length > 3);
+/** Text that must not be in a picture: this computer's folders and names. */
+const PRIVATE = [
+  ...[os.homedir(), work, os.tmpdir(), "/Users/", "/home/", "/Volumes/"].filter((s) => s.length > 3).map((s) => ({ what: "a folder of this computer", in: (words) => words.includes(s) })),
+  // As whole words, so that a computer named "studio" does not stop at "studios". A name that is one plain
+  // word can stand on a page by itself, so it counts only with its ending ("studio.local").
+  ...computerNames().map((s) => ({ what: "the network name of this computer", in: (words) => wholeWord(s).test(words) })),
+];
+
+function computerNames() {
+  const full = os.hostname();
+  const short = full.split(".")[0];
+  // "Adas-MacBook-Pro" is a name. "library" could be a word on the page.
+  const isName = /[-_\d]/.test(short) && short.length > 3;
+  return [...new Set([...(full !== short ? [full] : []), `${short}.local`, ...(isName ? [short] : [])])];
+}
+
+function wholeWord(text) {
+  return new RegExp(`(?<![\\p{L}\\p{N}])${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu");
+}
 
 /** Loads a page and waits until its lettering is there. */
 async function open(page, route, ready) {
@@ -180,7 +200,7 @@ async function open(page, route, ready) {
  * tall as the page, so that nothing scrolls and the header and the player,
  * which stay in view, do not cover anything.
  */
-async function shoot(page, name, parts, { pad = 12, tall = true, pointer = false } = {}) {
+async function shoot(page, name, parts, { pad = 12, tall = true, pointer = false, at = null, whole = false } = {}) {
   // A button that was just pressed looks different while the pointer is on it.
   if (!pointer) await page.mouse.move(0, 0);
   if (tall) {
@@ -193,6 +213,8 @@ async function shoot(page, name, parts, { pad = 12, tall = true, pointer = false
     await document.fonts.ready;
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
+  // Below the header, which stays in view.
+  if (at) await at.evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 70));
   const { width, height } = page.viewportSize();
   const boxes = await Promise.all(parts.map((part) => part.boundingBox()));
   if (boxes.some((box) => !box)) throw new Error(`${name}: a part of the picture is not on the page.`);
@@ -200,10 +222,12 @@ async function shoot(page, name, parts, { pad = 12, tall = true, pointer = false
   const top = Math.max(0, Math.floor(Math.min(...boxes.map((b) => b.y)) - pad));
   const right = Math.min(width, Math.ceil(Math.max(...boxes.map((b) => b.x + b.width)) + pad));
   const bottom = Math.min(height, Math.ceil(Math.max(...boxes.map((b) => b.y + b.height)) + pad));
-  const clip = { x: left, y: top, width: right - left, height: bottom - top };
+  const clip = whole ? { x: 0, y: 0, width, height } : { x: left, y: top, width: right - left, height: bottom - top };
 
   const words = await page.evaluate((c) => {
     const inside = (el) => {
+      // What is behind a closed "Details" has a place on the page, and is not in the picture.
+      if (!el.checkVisibility()) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.right > c.x && r.left < c.x + c.width && r.bottom > c.y && r.top < c.y + c.height;
     };
@@ -213,8 +237,9 @@ async function shoot(page, name, parts, { pad = 12, tall = true, pointer = false
       .filter((text) => typeof text === "string")
       .join("\n");
   }, clip);
-  const found = PRIVATE.filter((text) => words.includes(text));
-  if (found.length) throw new Error(`${name}: the picture would show a name or folder of this computer.`);
+  // Which rule, not the text itself: this can end in a report.
+  const found = PRIVATE.filter((rule) => rule.in(words));
+  if (found.length) throw new Error(`${name}: the picture would show ${found[0].what}.`);
 
   const file = path.join(shots, `${name}.png`);
   await page.screenshot({ path: file, clip, animations: "disabled" });
@@ -266,17 +291,115 @@ try {
   await fillLibrary();
   console.log("Taking the Guide's pictures in demo mode");
   browser = await chromium.launch();
-  const context = await browser.newContext({
-    viewport: { width: WIDTH, height: 700 },
-    deviceScaleFactor: 2,
-    colorScheme: "dark",
-    reducedMotion: "reduce",
-    locale: "en-US",
-    timezoneId: "UTC",
+  const newContext = async (theme, viewport, deviceScaleFactor) => {
+    const made = await browser.newContext({ viewport, deviceScaleFactor, colorScheme: theme, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
+    await made.addInitScript((mode) => localStorage.setItem("theme", mode), theme);
+    // Everything comes from this copy of the app.
+    await made.route((url) => url.origin !== BASE, (route) => route.abort());
+    return made;
+  };
+  if (README) await readmePictures(newContext);
+  else await guidePictures(await newContext("dark", { width: WIDTH, height: 700 }, 2));
+
+  await browser.close();
+  fs.mkdirSync(OUT, { recursive: true });
+  if (!README) for (const old of fs.readdirSync(OUT)) if (old.endsWith(".png")) fs.rmSync(path.join(OUT, old));
+  for (const name of Object.keys(manifest)) fs.copyFileSync(path.join(shots, `${name}.png`), path.join(OUT, `${name}.png`));
+  if (!README) fs.writeFileSync(path.join(OUT, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  const bytes = Object.keys(manifest).reduce((sum, name) => sum + fs.statSync(path.join(OUT, `${name}.png`)).size, 0);
+  console.log(`${Object.keys(manifest).length} pictures in ${path.relative(ROOT, OUT)}, ${(bytes / 1e6).toFixed(1)} MB`);
+} catch (err) {
+  console.error(err);
+  console.error(`The pictures in ${path.relative(ROOT, OUT)} were not changed.`);
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  server.kill("SIGTERM");
+  await serverGone;
+}
+
+/** Whole windows, as a reader of the README sees the app. */
+async function readmePictures(newContext) {
+  await send("PATCH", "/api/settings", { onboardingComplete: true });
+  const wide = { width: 1440, height: 900 };
+  const narrow = { width: 390, height: 844 };
+  const song = "/library/neon-afterglow-1";
+  const take = async (context, name, route, ready, act = async () => null) => {
+    const page = await context.newPage();
+    await open(page, route, ready(page));
+    await page.getByTestId("demo-badge").waitFor();
+    const at = await act(page);
+    await shoot(page, name, [page.locator("header")], { pad: 0, tall: false, at, whole: true });
+    await page.close();
+  };
+  const songView = (page) => page.getByTestId("song-view");
+  const drawn = async (page) => {
+    await waveDrawn(page);
+    return null;
+  };
+  const filled = async (page) => {
+    await page.getByTestId("prompt-input").fill(PROMPT);
+    await page.getByTestId("lyrics-input").fill(LYRICS);
+    await page.getByTestId("start-over").waitFor();
+    await page.locator("h1").click();
+    return null;
+  };
+
+  const dark = await newContext("dark", wide, 1);
+  await take(dark, "library-dark", "/library", (page) => page.getByTestId("song-item").nth(7));
+  await take(dark, "song-dark", song, songView, drawn);
+  await take(dark, "create-dark", "/", (page) => page.getByTestId("improve-description"), filled);
+  await take(dark, "sections-dark", song, songView, async (page) => {
+    await page.getByTestId("align-lyrics").click();
+    await page.getByTestId("section-timeline").getByText("0:00", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Time the lyrics" }).waitFor();
+    return page.getByTestId("section-timeline");
   });
-  await context.addInitScript(() => localStorage.setItem("theme", "dark"));
-  // Everything comes from this copy of the app.
-  await context.route((url) => url.origin !== BASE, (route) => route.abort());
+  await take(dark, "extend-dark", song, songView, async (page) => page.getByTestId("extend-panel"));
+  await take(dark, "stems-dark", song, songView, async (page) => {
+    await page.getByTestId("generate-stems").click();
+    await page.getByTestId("download-stems-zip").waitFor();
+    await playersReady(page.getByTestId("stems-section").locator("audio"), 4);
+    await page.getByTestId("generate-midi").click();
+    await page.getByTestId("download-midi-master").waitFor();
+    await page.getByRole("button", { name: "Make the notes again" }).waitFor();
+    return page.getByTestId("stems-section");
+  });
+  await send("PATCH", "/api/settings", { connectionMode: "grok" });
+  await take(dark, "settings-dark", "/settings", (page) => page.getByLabel("xAI API key"), async (page) => {
+    await page.getByTestId("planning-advice").waitFor();
+    return page.getByTestId("connection-settings");
+  });
+  await send("PATCH", "/api/settings", { connectionMode: "local" });
+  const closed = await newContext("dark", { width: 1280, height: 900 }, 1);
+  await closed.route("**/api/phone", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true, listening: false, port: 8787, mode: "tailscale", lan: false, urls: [], invite: null, devices: [], via: "mac",
+        // What lib/phone/bind.ts says.
+        error: "Tailscale isn't running on this computer, so the phone door stayed closed. Open the Tailscale app and sign in. This page checks again on its own.",
+      },
+    }),
+  );
+  await take(closed, "phone-pair-mac", "/settings", (page) => page.getByTestId("phone-recheck"), async (page) => {
+    await page.getByTestId("planning-advice").waitFor();
+    return null;
+  });
+
+  const light = await newContext("light", wide, 1);
+  await take(light, "library-light", "/library", (page) => page.getByTestId("song-item").nth(7));
+  await take(light, "song-light", song, songView, drawn);
+
+  const phone = await newContext("dark", narrow, 2);
+  await take(phone, "create-phone", "/", (page) => page.getByTestId("improve-description"));
+  await take(phone, "song-phone", song, songView, drawn);
+  const paired = await newContext("dark", narrow, 2);
+  const health = await (await fetch(`${BASE}/api/health`)).json();
+  await paired.route("**/api/health", (route) => route.fulfill({ json: { ...health, phone: { enabled: true, listening: true } } }));
+  await take(paired, "phone-create", "/", (page) => page.getByText("Phone on"));
+}
+
+async function guidePictures(context) {
 
   /** A new page, closed afterwards, with its made-up answers. */
   const onPage = async (task, viewport) => {
@@ -330,7 +453,7 @@ try {
     await shoot(page, "section", [verse]);
     await shoot(page, "longer", [page.getByTestId("extend-panel")]);
 
-    const details = page.locator("section", { has: page.getByRole("heading", { name: "Metadata" }) });
+    const details = page.locator("section", { has: page.getByRole("heading", { name: "Song details" }) });
     await page.getByTestId("suggest-titles").click();
     await page.getByRole("group", { name: "Title ideas" }).waitFor();
     await shoot(page, "titles", [details.getByRole("heading"), details.locator("#time"), details.getByRole("group", { name: "Title ideas" })], { pad: 16 });
@@ -437,21 +560,6 @@ try {
     await shoot(page, "engine-stopped", [banner, page.getByRole("heading", { level: 1 })], { pad: 0 });
   });
 
-  await browser.close();
-  fs.mkdirSync(OUT, { recursive: true });
-  for (const old of fs.readdirSync(OUT)) if (old.endsWith(".png")) fs.rmSync(path.join(OUT, old));
-  for (const name of Object.keys(manifest)) fs.copyFileSync(path.join(shots, `${name}.png`), path.join(OUT, `${name}.png`));
-  fs.writeFileSync(path.join(OUT, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const bytes = Object.keys(manifest).reduce((sum, name) => sum + fs.statSync(path.join(OUT, `${name}.png`)).size, 0);
-  console.log(`${Object.keys(manifest).length} pictures in public/guide, ${(bytes / 1e6).toFixed(1)} MB`);
-} catch (err) {
-  console.error(err);
-  console.error("The pictures in public/guide were not changed.");
-  process.exitCode = 1;
-} finally {
-  await browser?.close();
-  server.kill("SIGTERM");
-  await serverGone;
 }
 
 /**

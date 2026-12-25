@@ -99,7 +99,8 @@ describe("install.sh: which folder, and demo mode", () => {
   const source = fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8");
   const helpers = source.slice(source.indexOf("# WAVESMITH_DEST_BEGIN"), source.indexOf("# WAVESMITH_DEST_END"));
   const env = (extra: Record<string, string>) => {
-    const { WAVESMITH_HOME: _unset, ...rest } = process.env;
+    const rest = { ...process.env };
+    delete rest.WAVESMITH_HOME;
     return { ...rest, ...extra } as NodeJS.ProcessEnv;
   };
 
@@ -341,7 +342,7 @@ esac`;
           fs.writeFileSync(path.join(home, "Wavesmith/scripts/wavesmith"), `#!/bin/sh\n[ "$1" = status ] && echo '${said}'\n`, { mode: 0o755 });
         },
       });
-    for (const said of ["Wavesmith is running.", "Wavesmith may still be running."]) {
+    for (const said of ["Wavesmith is running.", "An older Wavesmith is running.", "Wavesmith is running. It is not answering at the moment.", "Wavesmith may still be running."]) {
       const refused = await attempt(said);
       expect(refused.status).toBe(1);
       expect(refused.text).toContain("Wavesmith is running. Type wavesmith stop, then run the installer again.");
@@ -671,6 +672,17 @@ describe("setup.sh: progress of a download", () => {
     // The parts are what setup.sh checks for and downloads, and their sizes are the ones the texts give.
     for (const file of WEIGHT_FILES) expect(sh('printf "%s\\n" "${PART_1[@]}"').split("\n")).toContain(file.split("/")[0]);
     expect(sh('echo "$PART_1_BYTES $PART_2_BYTES"').split(" ").map((size) => Math.round(Number(size) / GB))).toEqual([10, 5]);
+  });
+
+  it("is not complete while the installer still has steps to do", () => {
+    const setup = fs.readFileSync(path.join(root, "scripts/setup.sh"), "utf8");
+    const end = setup.slice(setup.lastIndexOf('write_progress "done"'));
+    const says = (env: string) => bash(`${env}\nwrite_progress() { :; }\nok() { echo "$1"; }\n${end}`, os.tmpdir()).stdout.trim();
+    expect(says("export WAVESMITH_INSTALLER=1")).toBe("The parts of the app are ready. The installer is not finished yet.");
+    expect(says("unset WAVESMITH_INSTALLER")).toBe("Setup complete. Run: wavesmith start");
+    const calls = fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8").match(/^.*"\$DEST\/scripts\/setup\.sh"(?! \\).*$/gm)!;
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call).toMatch(/^\s*WAVESMITH_INSTALLER=1 /);
   });
 
   it("the page does not stay at the last download while the tools are installed", () => {

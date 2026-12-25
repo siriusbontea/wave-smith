@@ -84,7 +84,7 @@ describe("the startup disk", () => {
 
   it("one definition of the limits: no other file repeats them, and the sums are right", () => {
     expect([limits.ENGINE_PEAK_GB, limits.DISK_ROOM_GB, limits.LOADED_ROOM_GB, limits.LONGER_ROOM_GB]).toEqual([37, 40, 20, 45]);
-    for (const file of ["components/short-disk.tsx", "components/library/section-editor.tsx", "lib/setup/memory-room.ts", "lib/setup/recommend.ts"]) {
+    for (const file of ["components/short-disk.tsx", "components/library/section-editor.tsx", "cli/memory-room.ts", "cli/doctor.ts", "lib/setup/recommend.ts"]) {
       const source = fs.readFileSync(file, "utf8");
       expect(source, file).toMatch(/from "(@\/lib\/setup|\.)\/room-limits(\.ts)?"/);
       // Code and page text, without comments.

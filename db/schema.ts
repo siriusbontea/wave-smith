@@ -1,7 +1,7 @@
 /**
  * db/schema.ts — Drizzle schema for Wavesmith's SQLite database.
  *
- * Four tables (spec §5, implemented exactly):
+ * Seven tables (four from spec §5; midi_tracks and the two for phones came later):
  *   songs    — one row per generated take; takes from one Forge click share a
  *              variation_group_id. `quality_score` stays null (Gradio-only).
  *              `lrc` and `lyric_timings` are filled by the local aligner when it

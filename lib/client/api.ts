@@ -123,6 +123,7 @@ export interface SongView {
       words: Array<{ text: string; startS: number; endS: number }>;
       estimated?: true;
     }>;
+    lyrics?: string;
   } | null;
   stems?: StemView[];
   midi?: MidiView[];

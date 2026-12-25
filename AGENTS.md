@@ -30,7 +30,7 @@ Local-first AI music studio (Suno-style): describe a song → forge full tracks 
 
 ### Current state
 
-Milestones **M0–M7 are implemented** on `master`: engine ground truth, app skeleton, generate queue, Create UI, Library/players, Demucs stems, settings/tour, tests + `scripts/smoke.sh` + README.
+The spec's milestones **M0–M7 are implemented** on `main`: engine ground truth, app skeleton, generate queue, Create UI, Library/players, Demucs stems, settings/tour, tests + `scripts/smoke.sh` + README. Since then came section edits and Make it longer, lyric timing, notes files (MIDI), the `wavesmith` command and installer (Mac and Linux), phone access, looks, the Guide, and the opt-in lyric services and hosted music engines.
 
 Before claiming a feature works, run the relevant gate:
 
@@ -38,7 +38,8 @@ Before claiming a feature works, run the relevant gate:
 MOCK_ENGINE=1 pnpm test          # must pass with NO engine
 MOCK_ENGINE=1 pnpm build         # strict tsc clean
 MOCK_ENGINE=1 pnpm test:e2e      # Playwright smoke
-./scripts/smoke.sh               # real engine (optional, slow)
+./scripts/smoke.sh --demo        # one song through the API, without an engine
+./scripts/smoke.sh               # the same with the real engine (optional, slow)
 ```
 
 ---
@@ -87,21 +88,28 @@ Stub failing externals behind these interfaces; log in [docs/ESCAPE_HATCHES.md](
 ## Repository map
 
 ```
-app/                 # pages + api/ route handlers
+app/                 # pages + api/ route handlers; guide/ is the Guide
+cli/                 # the wavesmith command. Plain Node: it can't import from lib/, lib/ may import from it
 components/          # UI (shadcn); create/, library/, settings/
 lib/
   engine/            # EngineClient adapters
-  lyrics/            # LyricsClient adapters
+  lyrics/            # LyricsClient adapters, lyric timings
+  grok/, providers/  # opt-in lyric services
   queue/             # in-process job worker
   songs/             # library queries
   audio/             # player store, ffmpeg, demucs, zip
   art/               # procedural cover art
   db/                # drizzle client
   client/            # browser fetch helpers (api.ts)
+  phone/             # pairing and the phone gateway
+  setup/             # setup progress, model downloads, what this computer can run
+  theme/             # looks
 db/                  # schema + migrations
-scripts/             # setup.sh, dev.sh, start.sh, smoke.sh
-docs/                # ENGINE_NOTES, DECISIONS, ESCAPE_HATCHES, LINUX_CUDA
-public/              # demo-clip.mp3 (mock engine audio)
+macos/               # the menu bar app (Swift)
+scripts/             # install.sh, setup.sh, dev.sh, start.sh, smoke.sh, guide-shots.mjs, test-linux-install.sh
+tests/, e2e/         # Vitest and Playwright
+docs/                # ENGINE_NOTES, DECISIONS, ESCAPE_HATCHES, LINUX_CUDA, PHONE, PROVIDERS, MAINTAINING
+public/              # demo-clip.mp3 (mock engine audio), guide/ (the Guide's pictures)
 data/                # runtime DB + audio [gitignored]
 engine/              # ACE-Step clone [gitignored]
 .cursor/rules/       # Cursor-specific rules (authorship, etc.)
@@ -113,10 +121,10 @@ engine/              # ACE-Step clone [gitignored]
 
 | Command | Purpose |
 |---------|---------|
-| `./scripts/setup.sh` | First-time / idempotent setup (engine clone, ~10 GB weights, demucs, pnpm, migrate) |
+| `./scripts/setup.sh` | First-time / idempotent setup (engine clone, about 15 GB of models in two parts, demucs, pnpm, migrate) |
 | `./scripts/dev.sh` | **Daily dev** — engine + `next dev`; open **http://127.0.0.1:3000** |
 | `./scripts/start.sh` | Production build + start |
-| `./scripts/smoke.sh` | E2E vs real engine |
+| `./scripts/smoke.sh` | One song from end to end vs the real engine; `--demo` without one, `--app URL` for a running app |
 | `pnpm build` | Production build; must be clean |
 | `pnpm typecheck` | Strict `tsc` |
 | `pnpm test` | Vitest — use `MOCK_ENGINE=1` |
@@ -136,9 +144,9 @@ engine/              # ACE-Step clone [gitignored]
 - **Commits** → conventional messages; only when the user asks (unless their rules say otherwise)
 - **Do not redesign** locked architecture; engine API changes require updating `docs/ENGINE_NOTES.md` first
 
-### Data model (Drizzle — four tables)
+### Data model (Drizzle — seven tables)
 
-`songs` · `jobs` (`generate` \| `stems`) · `stems` · `settings` — see [db/schema.ts](db/schema.ts). `songs.lrc` and `songs.quality_score` stay null (REST API does not expose them; M0-verified).
+`songs` · `jobs` (`generate` \| `stems` \| `midi` \| `align`) · `stems` · `midi_tracks` · `settings` · `phone_devices` · `phone_invites` — see [db/schema.ts](db/schema.ts). `songs.quality_score` stays null (the REST API does not expose it; M0-verified). The REST API gives no lyric times either: `songs.lrc` is filled by the local aligner and is null until a song was timed.
 
 ---
 
@@ -181,4 +189,7 @@ engine/              # ACE-Step clone [gitignored]
 | [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md) | Any engine client or generate/queue change |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Before reversing a prior judgment |
 | [docs/ESCAPE_HATCHES.md](docs/ESCAPE_HATCHES.md) | When stubbing incomplete work |
+| [docs/PROVIDERS.md](docs/PROVIDERS.md) | Any lyric service or hosted music engine |
+| [docs/PHONE.md](docs/PHONE.md) | Any change to phone access |
+| [docs/MAINTAINING.md](docs/MAINTAINING.md) | Moving the install pin, updating an existing install, all the checks |
 | [wavesmith-claude-code-spec.md](wavesmith-claude-code-spec.md) | Scope questions, cut order, post-MVP |

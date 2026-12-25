@@ -37,6 +37,7 @@ import { describeMusicEngine, resolveEngine, setMusicEngine, summarizeMusicEngin
 import { MUSIC_ENGINES } from "@/lib/engine/hosted-catalog";
 import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
 import { getLyricsClient } from "@/lib/lyrics";
+import { lastGeneration } from "@/lib/queue/stats";
 import { writerModel } from "@/lib/lyrics/writer-model";
 import { authorizeWrite, classifyRequest, rejectedResponse, requestHost } from "@/lib/phone/access";
 
@@ -115,8 +116,8 @@ export async function GET(req: Request) {
       model: BASE_DIT_MODEL,
       ready: env.MOCK_ENGINE || baseModelOnDisk(),
     },
-    // Null until this computer has a measured forge. README numbers are from one Mac.
-    measuredGenerationS: null as number | null,
+    // Null until a song was made here. README's figures are from one Mac.
+    lastGeneration: lastGeneration(),
   });
 }
 

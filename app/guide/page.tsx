@@ -76,7 +76,7 @@ const commands = (mac: boolean): [string, string][] => [
   ["wavesmith update", "Gets the newest version. Your songs stay."],
   ["wavesmith doctor", "Checks this computer and prints a fix for each problem."],
   ["wavesmith logs", "Shows the recent log, the app's own notes on what it did."],
-  ["wavesmith uninstall", `Removes ${mac ? "the menu bar app, the login item and this command" : "this command, its log and the tools the installer downloaded for it"}. It asks before it deletes songs or models, and gives their size. At the end it says what it removed, what stays, and the line that removes the rest. The Wavesmith folder stays, with the settings file .env in it.`],
+  ["wavesmith uninstall", `Removes ${mac ? "the menu bar app, the login item and this command" : "this command, its log and the tools the installer downloaded for it"}. It asks before it deletes songs or models, and gives their size. At the end it says what it removed, what stays, and a line that removes the Wavesmith folder. The Wavesmith folder stays, with the settings file .env in it.`],
 ];
 
 const sections = (lines: Lines): Section[] => [
@@ -277,13 +277,13 @@ const sections = (lines: Lines): Section[] => [
           Songs made on this computer can also be downloaded as WAV, a larger file without compression.
         </Shot>
         <p>
-          Under <B>Metadata</B>, the details of the song, you can change the title, the tempo, the key, the time signature and the
+          Under <B>Song details</B> you can change the title, the tempo, the key, the time signature and the
           lyrics text.
           Press <B>Save changes</B> to keep them. This changes what is written about the song, not how it sounds.
         </p>
         <Shot
           name="titles"
-          alt="The Metadata panel with Title, BPM, Key and Time signature. Three title ideas are shown under Suggest titles."
+          alt="The Song details panel with Title, BPM, Key and Time signature. Three title ideas are shown under Suggest titles."
         >
           Suggest titles gives you ideas when a writer is set up. Pick one, then save.
         </Shot>
@@ -337,7 +337,7 @@ const sections = (lines: Lines): Section[] => [
         />
         <p>
           This takes longer than a new song and needs more room, because the engine has to load another model first. The page
-          says what it needed on one Mac. The longer version is saved as a new song. If the result is not longer, nothing is saved
+          warns you when the startup disk is too full for it. The longer version is saved as a new song. If the result is not longer, nothing is saved
           and Wavesmith says so. This needs the music engine on this computer.
         </p>
       </>
@@ -417,13 +417,13 @@ const sections = (lines: Lines): Section[] => [
         </p>
         <Shot
           name="connection"
-          alt="The Connection panel in Settings, with Mode set to Local only, Lyrics set to Standard, and an empty box for an optional key."
+          alt="The Connection panel in Settings, with Mode set to Local only, and Lyrics set to Standard."
         />
         <Points>
           <li>
             <B>Local only</B> is the standard choice. Nothing is sent to a writing service. The words come from Ollama, a free
             program that runs writing models on this computer. Without it, the writing buttons are hidden and the rest works.
-            Choose its model under <B>Lyrics LLM</B>.
+            Choose its model under <B>Writer on this computer</B>.
           </li>
           <li>
             <B>Grok hybrid</B> uses Grok with a key from xAI, the company behind it. A key is a password for a program.
@@ -479,9 +479,9 @@ const sections = (lines: Lines): Section[] => [
         </p>
         <Shot
           name="engine"
-          alt="The Engine panel: Music engine set to This computer, Status Ready, details about the models, and Run test generation."
+          alt="The Engine panel: Music engine set to This computer, Status Ready, the time of the last song, closed details, and Run test generation."
         >
-          This is demo mode, which is always Ready and calls its model “mock”. Yours says Starting before the first song.
+          This is demo mode, which is always Ready. Yours says Starting before the first song.
         </Shot>
         <p>
           <B>This computer</B>, in the same panel, shows the chip, the memory, and which planning model suits them. The planning

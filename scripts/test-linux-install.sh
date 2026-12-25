@@ -301,7 +301,8 @@ if [[ "${1:-}" == "--in-container" ]]; then
   has "stays, because there is more in it than Wavesmith's own files: data" "uninstall with two times no"
   has "The Wavesmith folder stays: $HOME_DIR/Wavesmith (" "uninstall with two times no"
   has "Your songs and the library: $songs_dir (" "uninstall with two times no"
-  has "This line removes the rest for good" "uninstall with two times no"
+  has "This line removes the Wavesmith folder and your songs and the library for good. YOUR SONGS GO TOO. Everything else named above stays:" "uninstall with two times no"
+  has "Packages that pnpm downloaded: $HOME_DIR/.local/share/pnpm/store (" "uninstall with two times no"
   lacks 'Deleting' "uninstall with two times no"
   [[ -s "$song" && -s "$songs_dir/wavesmith.db" ]] || die "uninstall deleted a song after no"
   printf '   still there: %s\n' "$song"
@@ -317,7 +318,7 @@ if [[ "${1:-}" == "--in-container" ]]; then
   has "Deleting your songs in $HOME_DIR/Wavesmith/data." "uninstall with y for the songs"
   has "Your songs, the library and the keys saved in Settings: $HOME_DIR/Wavesmith/data" "uninstall with y for the songs"
   has "The Node, pnpm and uv that the installer downloaded: " "uninstall with y for the songs"
-  lacks 'YOUR SONGS TOO|Homebrew' "uninstall with y for the songs"
+  lacks 'YOUR SONGS|Homebrew' "uninstall with y for the songs"
   sed -n '/^Removed:/,$p' "$LOG" | sed 's/^/   | /'
   [[ ! -e "$HOME_DIR/Wavesmith/data" ]] || die "the songs are still there after y"
   [[ -e "$HOME_DIR/Wavesmith/engine/ACE-Step-1.5/checkpoints/model" ]] || die "the models are gone after n"

@@ -5,8 +5,10 @@
  */
 
 import type { GrokDoctorProbe } from "./grok-build.ts";
+import type { ShortDisk } from "./memory-room.ts";
 import type { HostedChoice } from "./music-engine.ts";
 import { assessPort } from "./ports.ts";
+import { DISK_ROOM_GB, LONGER_ROOM_GB, SONG_DISK_GB, TESTED_MAC_GB } from "./room-limits.ts";
 
 export interface CommandProbe {
   ok: boolean;
@@ -35,6 +37,12 @@ export interface DoctorInput {
   folderProblem?: string | null;
   /** How to run the installer again: the line the app shows. */
   installer?: string;
+  /** Wavesmith is running, whether or not a record leads to it. */
+  appRunning?: boolean;
+  /** What is to say about the copy that is running, or null. With `note`, nothing is broken. */
+  runningCopy?: { detail: string; fix: string; note?: boolean } | null;
+  /** The warning that the app shows before a song, or null when it shows none. */
+  shortDisk?: ShortDisk | null;
   diskFreeBytes: number;
   weightsPresent: boolean;
   /** Set when a hosted music engine is selected in Settings. The local models are then optional. */
@@ -52,6 +60,8 @@ export interface DoctorCheck {
   ok: boolean;
   detail: string;
   fix?: string;
+  /** Nothing is broken, but it is worth reading. */
+  note?: boolean;
 }
 
 /** The same as WAVESMITH_NODE_MIN in scripts/use-node.sh. */
@@ -87,8 +97,10 @@ export function doctorChecks(input: DoctorInput): DoctorCheck[] {
     tool("git", commands.git, mac ? "brew install git" : system("git")),
     ...(input.hosted ? [hostedCheck(input.hosted)] : []),
     diskCheck(input.diskFreeBytes, input.weightsPresent || input.hosted != null || demo),
+    ...(input.shortDisk && !demo && !input.hosted ? [songRoomNote(input.shortDisk)] : []),
     unlessDemo(demo, engineProgramCheck(engineInstalled, input.hosted ?? null, installer)),
     unlessDemo(demo, weightsCheck(input.weightsPresent, input.hosted ?? null, installer)),
+    ...(input.runningCopy ? [{ name: "Running copy", ok: input.runningCopy.note === true, ...input.runningCopy }] : []),
     portCheck("App port 3000", 3000, input.port3000),
     portCheck("Engine port 8001", 8001, input.port8001),
     engineCheck(input),
@@ -104,9 +116,10 @@ export function doctorFailed(checks: readonly DoctorCheck[]): boolean {
 export function formatDoctor(checks: readonly DoctorCheck[]): string {
   const lines: string[] = [];
   for (const check of checks) {
-    lines.push(`${check.ok ? "OK  " : "FAIL"}  ${check.name}`);
+    lines.push(`${!check.ok ? "FAIL" : check.note ? "NOTE" : "OK  "}  ${check.name}`);
     lines.push(`      ${check.detail}`);
-    if (!check.ok && check.fix) lines.push(`      Fix: ${check.fix}`);
+    if (!check.ok && check.fix) lines.push(`      Fix: ${check.fix.replaceAll("\n", "\n      ")}`);
+    if (check.note && check.fix) lines.push(`      What to do: ${check.fix.replaceAll("\n", "\n      ")}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -178,6 +191,19 @@ function diskCheck(free: number, weightsPresent: boolean): DoctorCheck {
     ok: false,
     detail: `${freeLabel} GB free. About ${needLabel} GB should stay free.`,
     fix: `Free about ${needLabel} GB, then run the installer again.`,
+  };
+}
+
+/** The same limits as the warning on the Create page. The song can still be made, so it is no failure. */
+function songRoomNote({ memoryGb, freeGb, forSong }: ShortDisk): DoctorCheck {
+  const free = `The startup disk has ${freeGb} GB free, and this computer has ${memoryGb} GB of memory.`;
+  return {
+    name: "Room for making songs",
+    ok: true,
+    note: true,
+    detail: forSong
+      ? `${free} What does not fit in memory goes to that disk: one song took up to ${SONG_DISK_GB} GB of it on one Mac with ${TESTED_MAC_GB} GB. Keep about ${DISK_ROOM_GB} GB free. A disk that fills up can stop every program.`
+      : `${free} That is enough for a song. For Make it longer, keep about ${LONGER_ROOM_GB} GB free.`,
   };
 }
 
@@ -295,12 +321,17 @@ function grokCheck(probe: GrokDoctorProbe | undefined): DoctorCheck {
 
 function engineCheck(input: DoctorInput): DoctorCheck {
   if (input.port8001.length === 0) {
+    const name = "Engine health";
+    if (input.demo) return { name, ok: true, detail: "The engine is not running. Demo mode does not need it." };
+    if (input.hosted) return { name, ok: true, detail: `The engine on this computer is not running. ${input.hosted.name} does not need it.` };
+    if (!input.appRunning) return { name, ok: true, detail: "The engine is not running. It starts together with Wavesmith." };
+    if (input.engineInstalled === false) return { name, ok: true, detail: "The engine is not running, because it is not installed." };
     return {
-      name: "Engine health",
+      name,
       ok: true,
-      detail: input.hosted
-        ? `The engine on this computer is not running. ${input.hosted.name} does not need it.`
-        : "The engine is not running. That is normal until you start Wavesmith.",
+      note: true,
+      detail:
+        "Wavesmith is running, and its engine is not there yet. That is normal for a while after a start. If it stays like this, run: wavesmith stop, then: wavesmith start",
     };
   }
   if (input.engineHealthy) {

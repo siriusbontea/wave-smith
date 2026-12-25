@@ -9,6 +9,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { InfoTip } from "@/components/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { withWavesmithHeaders } from "@/lib/client/api";
@@ -147,7 +148,13 @@ export function PhoneAccess() {
     <section className="rounded-xl border bg-card p-4" data-testid="phone-access">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-medium">Use from a phone</h2>
+          <h2 className="flex items-center gap-1 font-medium">
+            Use from a phone
+            <InfoTip about="Tailscale">
+              Tailscale is a free app that connects your own devices to each other, wherever they are. Nobody else can open
+              Wavesmith through it.
+            </InfoTip>
+          </h2>
           <p className="mt-1 text-sm" role="status" data-testid="phone-status">
             {on
               ? data.mode === "lan"
@@ -324,9 +331,8 @@ export function PhoneAccess() {
       <div className="mt-4 rounded-lg border border-dashed p-3">
         <h3 className="text-sm font-medium">Home Wi-Fi (advanced)</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          This is plain HTTP. Anyone on the same Wi-Fi who can see the code can try to pair. It
-          lasts until you quit Wavesmith. It does not turn back on after a restart. Tailscale is
-          the way to use a phone.
+          Without Tailscale the connection is not encrypted. Anyone on the same Wi-Fi who can see the code can try to pair.
+          It lasts until you quit Wavesmith, and does not turn back on after a restart. Tailscale is the way to use a phone.
         </p>
         <Button
           type="button"

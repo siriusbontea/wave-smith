@@ -27,10 +27,11 @@ import { releaseLock, takeStartLock, tryAcquireLock } from "../cli/lock.ts";
 import { setupCommand } from "../cli/setup-command.ts";
 import { decideStart, parsePid, portFrom, serializePid } from "../cli/pid.ts";
 import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath, updateCommands } from "../cli/plans.ts";
-import { addressesOnPort, assessPort, parseLsof, parseProcNet, parseSs } from "../cli/ports.ts";
+import { addressesOnPort, assessPort, parseLoopbackPids, parseLsof, parseProcNet, parseSs } from "../cli/ports.ts";
 import { realIo } from "../cli/real-io.ts";
 import { run } from "../cli/run.ts";
-import { sizeText, uninstallReport } from "../cli/uninstall-report.ts";
+import { describeListener, readRunningApp, type PortListener } from "../cli/running-copy.ts";
+import { cacheFolders, sizeText, uninstallReport } from "../cli/uninstall-report.ts";
 import { engineEnvironment } from "../cli/supervise.ts";
 import { engineInstalled } from "@/lib/engine/paths";
 import { env as appEnv } from "@/lib/env";
@@ -173,6 +174,21 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     },
     listenAddresses() {
       return [] as string[];
+    },
+    loopbackListeners() {
+      return null;
+    },
+    realPath(file: string) {
+      return file;
+    },
+    async runningApp() {
+      return null;
+    },
+    buildId() {
+      return "build-1";
+    },
+    shortDisk() {
+      return null;
     },
     setupPage() {
       return "none" as const;
@@ -1137,6 +1153,277 @@ describe("start lock and update", () => {
   });
 });
 
+describe("a copy that is already running", () => {
+  const app = (build: string | null, setupCommand: string | null = "cd ~/Wavesmith && ./scripts/install.sh") => ({ build, setupCommand });
+  /** A copy on record, that answers with this build. The disk has "build-1". */
+  function running(build: string | null) {
+    const io = fakeIo({ listenAddresses: () => ["127.0.0.1"], runningApp: async () => app(build) });
+    io.written[`${io.stateDir}/wavesmith.pid`] = serializePid({
+      supervisorPid: 7, enginePid: null, appPid: null, port: 3000, startedAt: "sup", engineStartedAt: null, appStartedAt: null,
+    });
+    let alive = true;
+    io.processIdentity = (pid) => (alive && pid === 7 ? { command: "node cli/main.ts __supervise", startedAt: "sup", executable: "/usr/bin/node" } : null);
+    io.signal = () => (alive = false);
+    return io;
+  }
+  const listener = (more: Partial<PortListener> = {}): PortListener => ({ pid: 812, ours: true, elsewhere: false, byCommand: true, ...more });
+  /** The same without its record. */
+  const lost = (more: Partial<CliIo> = {}) =>
+    fakeIo({ listenAddresses: () => ["127.0.0.1"], runningApp: async () => app(null, null), loopbackListeners: () => [listener()], ...more });
+
+  it.each([["another build", "build-0"], ["no build, as an older version", null]])(
+    "start says stop, then start, with a newer build than the running copy: %s",
+    async (_what, build) => {
+      const io = running(build);
+      const opened: string[] = [];
+      io.openUrl = (url) => opened.push(url);
+      expect(await run(["start"], io)).toBe(1);
+      expect(io.err).toContain("older than the one in this folder");
+      expect(io.err).toContain("Fix: wavesmith stop, then: wavesmith start\n");
+      expect([io.spawned, opened]).toEqual([0, []]);
+      expect(await run(["open"], io)).toBe(1);
+      expect(opened).toEqual([]);
+      await run(["status"], io);
+      // The menu bar app shows this line alone.
+      expect(io.out.split("\n")[0]).toBe("An older Wavesmith is running.");
+      expect(io.out).toContain("Fix: wavesmith stop, then: wavesmith start\n");
+      expect(await run(["doctor"], io)).toBe(1);
+      expect(io.out).toContain("FAIL  Running copy");
+    },
+  );
+
+  it("with the same build, start only says that it is running", async () => {
+    const io = running("build-1");
+    expect(await run(["start"], io)).toBe(0);
+    expect(io.out).toContain("already running");
+    await run(["doctor"], io);
+    expect(io.out).not.toContain("Running copy");
+    // One that is still starting gives no answer, and is not called old.
+    const silent = Object.assign(running("x"), { runningApp: async () => null });
+    expect(await run(["start"], silent)).toBe(0);
+  });
+
+  it("without its record, every command names what ends it", async () => {
+    for (const command of ["start", "stop", "update", "open", "uninstall"]) {
+      const io = lost();
+      expect(await run([command], io), command).toBe(1);
+      expect(io.err, command).toContain("the record of it is gone");
+      expect(io.err, command).toContain("kill 812\nOr restart this computer.");
+      expect([io.execs, io.spawned, io.out], command).toEqual([[], 0, ""]);
+    }
+    const io = lost({ loopbackListeners: () => null });
+    expect(await run(["doctor"], io)).toBe(1);
+    expect(io.out).toContain("FAIL  Running copy");
+    expect(io.out).toContain("If not, restart this computer.");
+    await run(["status"], io);
+    expect(io.out).not.toContain("Wavesmith is not running");
+  });
+
+  it("a copy from another folder stops only start", async () => {
+    const other = {
+      runningApp: async () => app("x", "cd ~/Other && ./scripts/install.sh"),
+      loopbackListeners: () => [listener({ ours: false, elsewhere: true })],
+    };
+    const start = lost(other);
+    expect(await run(["start"], start)).toBe(1);
+    expect(start.err).toContain("from another folder");
+    for (const command of ["stop", "update", "uninstall"]) expect(await run([command], lost(other)), command).toBe(0);
+  });
+
+  it("prints no kill line when no listener is proven to be this folder's Wavesmith", async () => {
+    for (const listeners of [null, [listener({ ours: false })], [listener({ ours: false, elsewhere: true })]]) {
+      for (const command of ["start", "status", "doctor"]) {
+        const io = lost({ loopbackListeners: () => listeners });
+        await run([command], io);
+        expect(io.out + io.err, command).not.toMatch(/kill|812/);
+        expect(io.out + io.err, command).toContain("restart this computer.");
+      }
+    }
+    // Two on the port: only the proven one is named.
+    const two = lost({ loopbackListeners: () => [listener({ pid: 900, ours: false }), listener()] });
+    await run(["status"], two);
+    expect(two.out).toContain("kill 812\n");
+    expect(two.out).not.toContain("900");
+  });
+
+  it("proves a listener by its program and its folder", () => {
+    const node = "/opt/homebrew/Cellar/node/26.1.0/bin/node";
+    const identity = (command: string, executable = node) => ({ command, startedAt: "1", executable });
+    const seen = (more: Partial<Parameters<typeof describeListener>[0]> = {}) =>
+      describeListener({ pid: 1, identity: identity("next-server (v16.2.9)"), folder: "/w", root: "/w", parents: ["node /w/pnpm exec next start"], ...more });
+    expect(seen()).toEqual({ pid: 1, ours: true, elsewhere: false, byCommand: false });
+    expect(seen({ parents: ["pnpm exec next start", "node /w/cli/main.ts __supervise"] }).byCommand).toBe(true);
+    expect(seen({ parents: ["zsh -c cat /w/cli/main.ts"] }).byCommand).toBe(false);
+    expect(seen({ identity: identity("node /w/node_modules/next/dist/bin/next start --port 3000") }).ours).toBe(true);
+    expect(seen({ folder: "/other" })).toMatchObject({ ours: false, elsewhere: true });
+    expect(seen({ folder: null })).toMatchObject({ ours: false, elsewhere: false });
+    for (const other of [null, identity("node server.js"), identity("next-server (v16.2.9)", "/usr/bin/python3"), identity("vim next-server (v1)")]) {
+      expect(seen({ identity: other }).ours).toBe(false);
+    }
+  });
+
+  it("a port on another address is not taken for one on 127.0.0.1", () => {
+    const text = "p70119\nf12\nn127.0.0.1:3191\np70355\nf12\nn[::1]:3191\np70375\nf12\nn*:3191\np70376\nf3\nn127.0.0.1:31910\n";
+    expect(parseLoopbackPids(text, 3191)).toEqual([70119]);
+    expect(parseLoopbackPids("", 3191)).toEqual([]);
+  });
+
+  const hasLsof = spawnSync("lsof", ["-v"]).error === undefined;
+  /** Real processes, and the real reader of ports. `next` is a stand-in with that name. */
+  it.skipIf(!hasLsof)("another program on the same port is never named, also when the folder is reached through a symbolic link", async () => {
+    const dir = realTempDir("wavesmith-port-");
+    const root = path.join(dir, "Wavesmith");
+    const link = path.join(dir, "link");
+    fs.mkdirSync(path.join(root, "bin"), { recursive: true });
+    fs.symlinkSync(root, link);
+    const serve = 'require("node:http").createServer((_q, r) => r.end("x")).listen({ port: Number(process.env.P), host: process.env.H }, function () { console.log(this.address().port); }).on("error", () => { console.log("0"); });';
+    fs.writeFileSync(path.join(root, "bin", "next"), serve);
+    fs.writeFileSync(path.join(root, "other.js"), serve);
+    const children: { kill(signal?: NodeJS.Signals): boolean }[] = [];
+    const open = async (file: string, host: string, port: number) => {
+      const child = spawn(process.execPath, [path.join(root, file), "start"], { cwd: root, env: { ...process.env, P: String(port), H: host }, stdio: ["ignore", "pipe", "ignore"] });
+      children.push(child);
+      return { child, port: Number(await new Promise((resolve) => child.stdout.once("data", resolve))) };
+    };
+    vi.stubEnv("WAVESMITH_ROOT", link);
+    vi.stubEnv("WAVESMITH_STATE_DIR", path.join(dir, "state"));
+    try {
+      const { child: ours, port } = await open("bin/next", "127.0.0.1", 0);
+      const real = realIo();
+      const expected = [{ pid: ours.pid, ours: true, elsewhere: false, byCommand: false }];
+      expect(real.loopbackListeners(port)).toEqual(expected);
+      for (const host of ["::1", "0.0.0.0", "::"]) {
+        // 0 where the system does not let two programs share the port. Then there is nothing to mix up.
+        const other = await open("other.js", host, port);
+        expect(real.loopbackListeners(port), host).toEqual(expected);
+        const io = lost({ env: { PORT: String(port) }, loopbackListeners: real.loopbackListeners });
+        await run(["status"], io);
+        expect(io.out, host).toContain(`kill ${ours.pid}\n`);
+        other.child.kill();
+      }
+      // The other program alone, on 127.0.0.1 and in the same folder.
+      const alone = await open("other.js", "127.0.0.1", 0);
+      expect(real.loopbackListeners(alone.port)).toEqual([{ pid: alone.child.pid, ours: false, elsewhere: false, byCommand: false }]);
+    } finally {
+      vi.unstubAllEnvs();
+      for (const child of children) child.kill("SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("an install folder reached through a symbolic link is not another folder", async () => {
+    // The app names its folder with the link resolved.
+    const more = {
+      loopbackListeners: () => null,
+      runningApp: async () => app("x", "cd /Volumes/Disk/Wavesmith && ./scripts/install.sh"),
+      realPath: (file: string) => file.replace("/Users/ada/Wavesmith", "/Volumes/Disk/Wavesmith"),
+    };
+    const io = lost(more);
+    expect(await run(["stop"], io)).toBe(1);
+    expect(io.err).toContain("the record of it is gone");
+    const other = lost({ ...more, realPath: (file) => file });
+    expect(await run(["stop"], other)).toBe(0);
+  });
+
+  it("a copy that is slow to answer is said to be not answering, and not to be not running", async () => {
+    const slow = { runningApp: async () => "silent" as const, loopbackListeners: () => null };
+    for (const command of ["status", "stop", "start", "open", "update", "uninstall", "doctor"]) {
+      const io = lost(slow);
+      const code = await run([command], io);
+      expect(io.out + io.err, command).toContain("The program on port 3000 is not answering. It may be a Wavesmith that is busy or still starting.");
+      expect(io.out + io.err, command).not.toContain("Wavesmith is not running");
+      expect(io.out + io.err, command).not.toMatch(/kill/);
+      expect([code, io.execs, io.spawned], command).toEqual([command === "status" || command === "doctor" ? 0 : 1, [], 0]);
+    }
+    // Known to run in another folder: stop is done here, and says what it saw.
+    const other = lost({ ...slow, loopbackListeners: () => [listener({ ours: false, elsewhere: true })] });
+    expect(await run(["stop"], other)).toBe(0);
+    expect(other.out).toContain("No Wavesmith from this folder is running.\nThe program on port 3000 is not answering.");
+    // On record: it runs, and the installer still recognises the line.
+    const ours = Object.assign(running("build-1"), { runningApp: async () => "silent" as const });
+    await run(["status"], ours);
+    expect(ours.out).toMatch(/^Wavesmith is running\. It is not answering at the moment\.\n/);
+    // Proven by its process: nothing to wait for.
+    const proven = lost({ runningApp: () => Promise.reject(new Error("asked")) });
+    await run(["status"], proven);
+    expect(proven.out).toContain("kill 812");
+  });
+
+  it("the real question about a slow program ends in time", async () => {
+    const server = http.createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const started = Date.now();
+    expect(await realIo().runningApp(port)).toBe("silent");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(5000); // what a healthy app may need
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    expect(await realIo().runningApp(port)).toBeNull();
+  }, 20_000);
+
+  it("doctor calls a copy that was started without the command a note", async () => {
+    const io = lost({ loopbackListeners: () => [listener({ byCommand: false })] });
+    expect(await run(["doctor"], io)).toBe(0);
+    expect(io.out).toContain("NOTE  Running copy\n      A Wavesmith is running on port 3000, and this command has no record of it");
+    expect(io.out).toContain("normal for a copy that was started another way, for example with pnpm dev");
+    expect(io.out).toContain("press Control-C there");
+    expect(io.out).not.toContain("older version");
+  });
+
+  it("the menu bar app throws no answer of the command away, and waits for none on its main thread", () => {
+    // Read, not run: the app can only be tried by hand.
+    const swift = fs.readFileSync(path.join(process.cwd(), "macos/WavesmithMenuBar/main.swift"), "utf8");
+    for (const command of ["start", "stop", "open"]) expect(swift).toContain(`{ runOrExplain(["${command}"]) }`);
+    expect(swift).not.toMatch(/_ = run\(/);
+    expect(swift.match(/output\(of: path/g)).toHaveLength(1);
+    expect(swift).toMatch(/DispatchQueue\.global\([^)]*\)\.async \{\s*let result = Self\.output\(of: path, args\)/);
+  });
+
+  it("update does not go on when stop could not end everything", async () => {
+    const io = running("build-1");
+    io.setupPage = () => "unproven";
+    expect(await run(["update"], io)).toBe(1);
+    expect(io.execs).toEqual([]);
+  });
+
+  it("knows an answer of Wavesmith from another program's", () => {
+    expect(readRunningApp({ app: "ok", mockEngine: true, version: "0.1.0" })).toEqual({ build: null, setupCommand: null });
+    for (const other of [null, "ok", {}, { app: "ok" }, { status: "ok" }]) expect(readRunningApp(other)).toBeNull();
+  });
+});
+
+describe("doctor and room for songs", () => {
+  const short = { memoryGb: 32, freeGb: 21, forSong: true };
+  it("doctor agrees with the warning in the app, and calls it no failure", async () => {
+    const io = fakeIo({ shortDisk: () => short });
+    expect(await run(["doctor"], io)).toBe(0);
+    expect(io.out).toContain("NOTE  Room for making songs\n      The startup disk has 21 GB free, and this computer has 32 GB of memory.");
+    expect(io.out).toContain("Keep about 40 GB free.");
+    expect(io.out).toContain("Nothing failed. Read the NOTE lines above.");
+    const longer = fakeIo({ shortDisk: () => ({ ...short, freeGb: 42, forSong: false }) });
+    await run(["doctor"], longer);
+    expect(longer.out).toContain("For Make it longer, keep about 45 GB free.");
+    // Nothing is made on this computer.
+    for (const more of [{ env: { MOCK_ENGINE: "1" } }, { hostedEngine: () => ({ name: "Google Lyria", keyEnv: "GEMINI_API_KEY", hasKey: true }) }]) {
+      const other = fakeIo({ shortDisk: () => short, ...more });
+      await run(["doctor"], other);
+      expect(other.out).not.toContain("Room for making songs");
+    }
+  });
+
+  it("doctor words the engine by whether Wavesmith is running", () => {
+    const probe = { ok: true, version: "v22.24.0" };
+    const base = {
+      commands: { brew: probe, node: probe, pnpm: probe, uv: probe, ffmpeg: probe, python312: probe, git: probe },
+      diskFreeBytes: 1e12, weightsPresent: true, port3000: [], port8001: [], engineHealthy: false,
+    };
+    const engine = (more: object) => doctorChecks({ ...base, ...more }).find((check) => check.name === "Engine health")!;
+    expect(engine({}).detail).toContain("starts together with Wavesmith");
+    expect(engine({ appRunning: true })).toMatchObject({ ok: true, note: true });
+    expect(engine({ appRunning: true, demo: true }).detail).toContain("Demo mode does not need it");
+  });
+});
+
 describe("Linux", () => {
   it("knows Node under the names other systems give it, and after an update replaced it", () => {
     const at = (executable: string) =>
@@ -1548,7 +1835,7 @@ The Wavesmith folder stays: HOME/Wavesmith (5 MB), with the app, your settings (
 These stay too:
   demucs, in HOME/.local/share/uv/tools: setup installed it, unless you had it before
 `);
-    expect(out).toContain("This line removes the rest for good, YOUR SONGS TOO, but not Homebrew and its programs:\n\n  rm -rf ~/Wavesmith; uv tool uninstall demucs\n");
+    expect(out).toContain("This line removes the Wavesmith folder and demucs for good. YOUR SONGS GO TOO. Everything else named above stays:\n\n  rm -rf ~/Wavesmith; uv tool uninstall demucs\n");
   });
 
   it("says what it removed and what stays, after yes, and what it is deleting", async () => {
@@ -1557,23 +1844,51 @@ These stay too:
     expect(out).toContain("Deleting the music engine and its models in HOME/Wavesmith/engine/ACE-Step-1.5. ");
     expect(out).toContain("  Your songs, the library and the keys saved in Settings: HOME/Wavesmith/data\n  The music engine and its models: HOME/Wavesmith/engine/ACE-Step-1.5\n");
     expect(out).toContain("The Wavesmith folder stays: HOME/Wavesmith (less than 1 MB), with the app and your settings (.env)\n");
-    expect(out).toContain("This line removes the rest for good, but not Homebrew");
+    expect(out).toContain("This line removes the Wavesmith folder and demucs for good. Everything else named above stays:");
+    expect(out).not.toContain("YOUR SONGS");
   });
 
   it("says what it removed and what stays, on Linux, with songs in another folder", async () => {
     const { out } = await uninstall(["n\n", "n\n"], { platform: "linux", outside: true });
     expect(out).toContain("  The Node, pnpm and uv that the installer downloaded: HOME/.local/share/wavesmith\n");
     expect(out).toContain("These stay too:\n  Your songs and the library: HOME/Wavesmith-songs (3 MB)\n");
-    expect(out).toContain("YOUR SONGS TOO, but not your system's programs:\n\n  rm -rf ~/Wavesmith ~/Wavesmith-songs ~/.local/share/uv/tools/demucs ~/.local/bin/demucs\n");
+    expect(out).toContain("This line removes the Wavesmith folder, your songs and the library, and demucs for good. YOUR SONGS GO TOO. Everything else named above stays:\n\n  rm -rf ~/Wavesmith ~/Wavesmith-songs ~/.local/share/uv/tools/demucs ~/.local/bin/demucs\n");
     expect(out).not.toMatch(/Homebrew|menu bar/);
   });
 
   it("never puts a folder in that line that uninstall itself would refuse", () => {
-    const facts = { platform: "darwin", home: "/Users/ada", root: "/Users/ada/Wavesmith", dataDir: "/Users/ada/Music", engineDir: "/none", removed: [], exists: (file: string) => file === "/Users/ada/Music", bytes: () => null };
+    const facts = { platform: "darwin", home: "/Users/ada", root: "/Users/ada/Wavesmith", dataDir: "/Users/ada/Music", engineDir: "/none", caches: [], removed: [], exists: (file: string) => file === "/Users/ada/Music", bytes: () => null };
     const text = uninstallReport({ ...facts, mayDelete: (target) => target === facts.root });
     expect(text).toContain("\n  rm -rf ~/Wavesmith\n");
-    expect(text).not.toContain("YOUR SONGS TOO");
+    expect(text).not.toContain("YOUR SONGS");
     expect(text).toContain("/Users/ada/Music is not in that line, because it may hold other things of yours.");
+  });
+});
+
+describe("downloads of other programs at uninstall", () => {
+  const report = (platform: string, env: Record<string, string>, there: string[], root = "/Users/ada/Wavesmith") => {
+    const home = "/Users/ada";
+    return uninstallReport({
+      platform, home, root, dataDir: "/none", engineDir: "/none", removed: [],
+      caches: cacheFolders({ platform, home, root, env }),
+      exists: (file) => there.includes(file),
+      bytes: () => 1.3e9,
+      mayDelete: () => true,
+    });
+  };
+
+  it("pnpm's store stays and is named with its size, on a Mac and on Linux", () => {
+    const mac = report("darwin", {}, ["/Users/ada/Library/pnpm/store", "/Users/ada/.cache/uv"]);
+    expect(mac).toContain("  Packages that pnpm downloaded: /Users/ada/Library/pnpm/store (1.3 GB). Other projects may use them\n");
+    expect(mac).toContain("  Packages that uv downloaded: /Users/ada/.cache/uv (1.3 GB). Other projects may use them\n");
+    expect(mac).not.toMatch(/whisper|torch/); // not there
+    expect(mac.split("for good")[1]).not.toContain("pnpm");
+    expect(report("linux", {}, ["/Users/ada/.local/share/pnpm/store"])).toContain("/Users/ada/.local/share/pnpm/store (1.3 GB)");
+  });
+
+  it("pnpm's store stays and is named on another disk, and where a setting puts it", () => {
+    expect(report("darwin", {}, ["/Volumes/Disk/.pnpm-store"], "/Volumes/Disk/apps/Wavesmith")).toContain("/Volumes/Disk/.pnpm-store (1.3 GB)");
+    expect(report("darwin", { PNPM_HOME: "/x/pnpm", UV_CACHE_DIR: "/x/uv" }, ["/x/pnpm/store", "/x/uv"])).toMatch(/\/x\/pnpm\/store[\s\S]*\/x\/uv/);
   });
 });
 

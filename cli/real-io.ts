@@ -12,10 +12,12 @@ import { readProcessIdentity } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { lockDir, releaseLock, takeStartLock } from "./lock.ts";
 import { classifyDelete, commitDelete, deleteClassifyEnv } from "./uninstall-guard.ts";
+import { readShortDisk } from "./memory-room.ts";
 import { readHostedChoice } from "./music-engine.ts";
 import { resolveConfiguredDir } from "./plans.ts";
-import { addressesOnPort, parseLsof, parseProcNet } from "./ports.ts";
+import { addressesOnPort, parseLoopbackPids, parseLsof, parseProcNet } from "./ports.ts";
 import { homeDir, repoRoot, stateDirectory } from "./paths.ts";
+import { describeListener, readRunningApp } from "./running-copy.ts";
 import { supervise, waitFor } from "./supervise.ts";
 import { WEIGHT_FILES } from "./weights.ts";
 
@@ -126,6 +128,26 @@ export function realIo(): CliIo {
     listenAddresses(port) {
       return listenAddresses(port);
     },
+    loopbackListeners(port) {
+      // Without lsof, as on some Linux computers, and for another account's program there is no answer.
+      const result = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"], { encoding: "utf8" });
+      const pids = parseLoopbackPids(result.stdout || "", port);
+      if (pids.length === 0) return null;
+      return pids.map((pid) =>
+        describeListener({ pid, identity: readProcessIdentity(pid), folder: workingFolder(pid), root: realPath(root), parents: parentCommands(pid) }),
+      );
+    },
+    realPath(file) {
+      return realPath(file);
+    },
+    async runningApp(port) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(ASK_LIMIT_MS) });
+        return readRunningApp(await response.json());
+      } catch (error) {
+        return (error as Error).name === "TimeoutError" ? "silent" : null;
+      }
+    },
     setupPage() {
       if (!fs.existsSync(path.join(stateDir, "setup-ui.pid"))) return "none";
       const status = setupUi("status");
@@ -171,6 +193,13 @@ export function realIo(): CliIo {
     },
     buildPresent() {
       return fs.existsSync(path.join(root, ".next", "BUILD_ID"));
+    },
+    buildId() {
+      return readText(path.join(root, ".next", "BUILD_ID"))?.trim() || null;
+    },
+    shortDisk() {
+      // Whether the models are loaded is not known here. Without them a song needs more room.
+      return readShortDisk(false);
     },
     exec(command, args) {
       // Without a login item, which is usual, launchctl answers "Boot-out failed … try as root". Nobody should do that.
@@ -262,6 +291,37 @@ export function realIo(): CliIo {
 
 /** Many small files on a slow disk take long to add up. The size is a help, not a condition. */
 const MEASURE_LIMIT_MS = 30_000;
+/**
+ * Before the app answers, it waits up to 3 s for a busy engine (lib/engine/acestep.ts) and
+ * 2 s for Ollama (lib/lyrics/ollama.ts). So a healthy app needs 5 s at most, and nobody waits longer than 6.
+ */
+const ASK_LIMIT_MS = 6000;
+
+function realPath(file: string): string {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
+/** Where a process runs, with links resolved. */
+function workingFolder(pid: number): string | null {
+  const result = spawnSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8" });
+  const folder = (result.stdout || "").split("\n").find((line) => line.startsWith("n/"));
+  return folder ? realPath(folder.slice(1)) : null;
+}
+
+/** The commands above a process: pnpm, and above that what started pnpm. */
+function parentCommands(pid: number): string[] {
+  const ask = (field: string, of: number) =>
+    (spawnSync("ps", ["-o", `${field}=`, "-p", String(of)], { encoding: "utf8" }).stdout || "").trim();
+  const commands: string[] = [];
+  for (let at = Number(ask("ppid", pid)); at > 1 && commands.length < 6; at = Number(ask("ppid", at))) {
+    commands.push(ask("args", at));
+  }
+  return commands;
+}
 
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

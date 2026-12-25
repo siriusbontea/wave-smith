@@ -55,7 +55,7 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 
 ![Parts of the song and a notes file](docs/screenshots/stems-dark.png)
 
-**Settings.** Engine status, with Grok hybrid selected and no key stored.
+**Settings.** Who writes the words, with Grok hybrid selected and no key stored.
 
 ![Settings, Grok hybrid](docs/screenshots/settings-dark.png)
 
@@ -126,8 +126,6 @@ On Linux, see [Linux](#linux) below. On a Mac, one line installs Homebrew if you
 
 **If Homebrew is not on your Mac**, the installer says so and asks for the password you log in with, because Homebrew makes a folder outside your home folder. macOS asks for it in the Terminal window. Wavesmith does not see it. Your account must be an administrator. Without a password question, for example when no Terminal window belongs to the installer, it stops and names the line that installs Homebrew. This part was tested with stand-ins for Homebrew and `sudo` only, not on a Mac without Homebrew.
 
-The address is a commit, not the moving `main` branch. When `scripts/install.sh` changes, commit that change, then point this line at that commit in a follow-up that only updates the pin. The Homebrew installer inside the script has its own pinned commit; the note at the top of `scripts/install.sh` says how to bump that one.
-
 ```bash
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/siriusbontea/wave-smith/98a3e9d035ee32c84c6778321783600e5854145c/scripts/install.sh | bash
 ```
@@ -154,7 +152,7 @@ Then:
 | `wavesmith stop` | Stop them |
 | `wavesmith status` | Say whether they are running |
 | `wavesmith open` | Open http://127.0.0.1:3000 |
-| `wavesmith update` | Stop the app if it is running, update, then start it again. Songs and `.env` stay |
+| `wavesmith update` | Stop the app if it is running, update, then start it again. Songs and `.env` stay. If `wavesmith start` says that the Wavesmith that is running is older, type `wavesmith stop`, then `wavesmith start` |
 | `wavesmith doctor` | Check this computer and print a fix for each problem |
 | `wavesmith logs` | Show the recent log |
 | `wavesmith uninstall` | Remove the app. It asks before deleting songs or models, with the size of each, and waits for your answer. See below for what stays |
@@ -170,7 +168,7 @@ While Wavesmith is running, the installer stops and says so, because it changes 
 
 It works on the folder it is in, also when that folder came from a ZIP file; it can then not update it, and says so. If `WAVESMITH_HOME` is set, it works on that folder instead.
 
-**What `wavesmith uninstall` removes and what stays.** It removes the command, the menu bar app, the login item and the log, and your songs and the music engine only if you say yes to each. While it deletes those, it says so. At the end it lists what it removed, what stays, and one line to type that removes the rest. The Wavesmith folder stays, with its size, and with your settings in `.env`. So do the tools `demucs` and `basic-pitch`, and Homebrew with its programs, because you may use them for other things. That last line deletes your songs too if you kept them, and says so.
+**What `wavesmith uninstall` removes and what stays.** It removes the command, the menu bar app, the login item and the log, and your songs and the music engine only if you say yes to each. While it deletes those, it says so. At the end it lists what it removed, what stays, and one line to type that removes the Wavesmith folder, with your settings in `.env`, and the tools `demucs` and `basic-pitch`. Until you type it, they stay. It deletes your songs too if you kept them, and says so. Homebrew and its programs stay in any case, and so does what pnpm, uv and the audio tools downloaded, because other projects may use it. Those download folders are named, with their size.
 
 ### Linux
 
@@ -397,7 +395,8 @@ The pictures in `public/guide/` are taken from the running app in demo mode. Aft
 wavesmith stop                          # if Wavesmith runs from this folder
 pnpm exec playwright install chromium   # once
 pnpm build
-pnpm guide:shots
+pnpm guide:shots                        # the Guide's
+pnpm guide:shots --readme               # the README's, in docs/screenshots
 ```
 
 Stop Wavesmith first, because the demo build replaces the one it is running from. Build normally again afterwards, as in the last line.
@@ -477,13 +476,19 @@ MOCK_ENGINE=1 pnpm test
 MOCK_ENGINE=1 pnpm test:e2e
 ```
 
-### Real-engine smoke test
+### Smoke test
 
-With engine running and weights loaded:
+It makes one short song through the app's own API, and reads part of its sound file.
 
 ```bash
-./scripts/smoke.sh
+./scripts/smoke.sh --demo                         # demo mode, with a temporary library
+./scripts/smoke.sh --app http://127.0.0.1:3000    # an app that is running already
+./scripts/smoke.sh                                # the real engine, running and with its models
 ```
+
+The first two were run in demo mode on 2026-12-24 and passed. That proves the app and its API, not the music engine. The last one has not been run since the app began to refuse requests that do not come from its own page.
+
+All the checks, in order: [docs/MAINTAINING.md](docs/MAINTAINING.md#run-the-checks).
 
 ---
 
@@ -496,9 +501,9 @@ With engine running and weights loaded:
 | `scripts/setup.sh` | One step of the installer: the engine, the models and the audio tools. For development |
 | `scripts/dev.sh` | Daily development (engine + hot-reload app) |
 | `scripts/start.sh` | Production-style local run without the `wavesmith` command |
-| `scripts/smoke.sh` | Verify full pipeline against real engine |
+| `scripts/smoke.sh` | One song from end to end, with the real engine or in demo mode (`--demo`) |
 | `scripts/test-linux-install.sh` | Test the installer on a bare Ubuntu, in a Docker container |
-| `scripts/guide-shots.mjs` | Take the Guide's pictures again (`pnpm guide:shots`) |
+| `scripts/guide-shots.mjs` | Take the Guide's pictures again (`pnpm guide:shots`), or the README's (`pnpm guide:shots --readme`) |
 
 ---
 

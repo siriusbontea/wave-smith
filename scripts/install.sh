@@ -728,7 +728,7 @@ main() {
 
   if [[ "$demo" -eq 1 ]]; then
     step "Preparing the library"
-    "$DEST/scripts/setup.sh" --no-engine
+    WAVESMITH_INSTALLER=1 "$DEST/scripts/setup.sh" --no-engine
   else
     step "Opening the setup screen"
     local port="${PORT:-3000}"
@@ -772,7 +772,7 @@ main() {
     fi
 
     step "Downloading models and finishing setup (safe to re-run)"
-    "$DEST/scripts/setup.sh"
+    WAVESMITH_INSTALLER=1 "$DEST/scripts/setup.sh"
 
     step "Closing the setup screen"
     "$DEST/scripts/setup-ui.sh" stop || true

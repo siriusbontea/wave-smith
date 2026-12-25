@@ -200,7 +200,9 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
       )}
       {job.status === "succeeded" && job.type === "generate" && job.result && "songIds" in job.result && (
         <span className={missing ? "text-amber-700 dark:text-amber-400" : undefined} data-testid={missing ? "job-partial" : undefined}>
-          {missing ?? `Done — ${job.result.songIds.length} ${job.result.songIds.length === 1 ? "take" : "takes"}.`}{" "}
+          {"demoUnchanged" in job.result && job.result.demoUnchanged
+            ? "Done. Demo mode does not change the audio, so nothing new was saved."
+            : missing ?? `Done — ${job.result.songIds.length} ${job.result.songIds.length === 1 ? "take" : "takes"}.`}{" "}
           <Link href="/library" className="underline underline-offset-2">
             Open in Library
           </Link>

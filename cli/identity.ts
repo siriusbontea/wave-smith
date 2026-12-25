@@ -42,6 +42,11 @@ export function commandHasMarker(command: string, marker: string): boolean {
   return argvHasExactPath(argv, marker);
 }
 
+/** Next renames the process that serves the pages to "next-server (v16…)". Before that it is `next start` or `next dev`. */
+export function isAppServer({ command, executable = "" }: Pick<ProcessIdentity, "command" | "executable">): boolean {
+  return (/^next-server \(/.test(command) || commandHasMarker(command, APP_MARKER)) && executableMatches(executable, APP_MARKER);
+}
+
 function executableBasename(executable: string): string {
   const parts = executable.split(/[/\\]/);
   const base = parts[parts.length - 1] ?? executable;

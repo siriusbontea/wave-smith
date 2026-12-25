@@ -1,6 +1,6 @@
 /**
  * cli/uninstall-report.ts — what `wavesmith uninstall` says at its end: what it
- * removed, what stays and how large that is, and the one line that removes the rest.
+ * removed, what stays and how large that is, and the one line that removes the folder.
  */
 import path from "node:path";
 import { shellPath } from "./setup-command.ts";
@@ -14,12 +14,43 @@ export function sizeText(bytes: number | null): string {
   return "less than 1 MB";
 }
 
+export interface CacheFolder {
+  folder: string;
+  words: string;
+}
+
+/**
+ * Where the programs that setup used keep what they downloaded. Several of these are
+ * shared with other projects, so they are named with their size and never removed.
+ */
+export function cacheFolders(input: { platform: string; home: string; root: string; env: Record<string, string | undefined> }): CacheFolder[] {
+  const { home, root, env } = input;
+  const mac = input.platform === "darwin";
+  const caches = env.XDG_CACHE_HOME || `${home}/.cache`;
+  const pnpm = env.PNPM_HOME || (env.XDG_DATA_HOME ? `${env.XDG_DATA_HOME}/pnpm` : mac ? `${home}/Library/pnpm` : `${home}/.local/share/pnpm`);
+  const stores = [`${pnpm}/store`];
+  // pnpm keeps the packages on the disk of the project. On another disk that is a folder at its top.
+  for (let folder = path.dirname(root); ; folder = path.dirname(folder)) {
+    stores.push(path.join(folder, ".pnpm-store"));
+    if (folder === path.dirname(folder)) break;
+  }
+  return [
+    ...stores.map((folder) => ({ folder, words: "Packages that pnpm downloaded" })),
+    { folder: env.XDG_CACHE_HOME ? `${caches}/pnpm` : mac ? `${home}/Library/Caches/pnpm` : `${caches}/pnpm`, words: "pnpm's cache" },
+    { folder: env.UV_CACHE_DIR || `${caches}/uv`, words: "Packages that uv downloaded" },
+    { folder: `${caches}/whisper`, words: "The model that times lyrics" },
+    { folder: env.TORCH_HOME || `${caches}/torch`, words: "The models of demucs, which splits songs into parts" },
+  ];
+}
+
 export interface UninstallFacts {
   platform: string;
   home: string;
   root: string;
   dataDir: string;
   engineDir: string;
+  /** Downloads of other programs. Those that exist are named. */
+  caches: CacheFolder[];
   /** What was there before and is gone now, in words. */
   removed: string[];
   exists(target: string): boolean;
@@ -56,6 +87,8 @@ export function uninstallReport(facts: UninstallFacts): string {
   if (tools.length > 0) {
     lines.push(`  ${tools.join(" and ")}, in ${home}/.local/share/uv/tools: setup installed ${tools.length > 1 ? "them" : "it"}, unless you had ${tools.length > 1 ? "them" : "it"} before`);
   }
+  const caches = facts.caches.filter(({ folder }) => exists(folder) && !isInside(root, folder));
+  for (const { folder, words } of caches) lines.push(`  ${words}: ${there(folder)}. Other projects may use ${words.startsWith("The model that") ? "it" : "them"}`);
   lines.push(
     mac
       ? "  Homebrew and the programs that came with it, such as Node and ffmpeg. Other programs may use them"
@@ -72,8 +105,17 @@ export function uninstallReport(facts: UninstallFacts): string {
   if (mac && tools.length > 0) steps.push(`uv tool uninstall ${tools.join(" ")}`);
   if (steps.length > 0) {
     const songsToo = exists(dataDir) && (folders.includes(dataDir) || (folders.includes(root) && isInside(root, dataDir)));
-    const others = mac ? "but not Homebrew and its programs" : "but not your system's programs";
-    lines.push(`This line removes the rest for good${songsToo ? ", YOUR SONGS TOO" : ""}, ${others}:`, "", `  ${steps.join("; ")}`, "");
+    const what = [
+      ...(folders.includes(root) ? ["the Wavesmith folder"] : []),
+      ...elsewhere.filter(({ folder }) => folders.includes(folder)).map(({ words }) => words),
+      ...tools,
+    ];
+    lines.push(
+      `This line removes ${listed(what)} for good${songsToo ? ". YOUR SONGS GO TOO" : ""}. Everything else named above stays:`,
+      "",
+      `  ${steps.join("; ")}`,
+      "",
+    );
   }
   for (const folder of byHand) lines.push(`${folder} is not in that line, because it may hold other things of yours.`);
   return `${lines.join("\n")}\n`;
