@@ -5,6 +5,7 @@
  */
 
 import type { MusicEngineSummary } from "@/lib/engine/hosted-catalog";
+import type { ShortDisk } from "@/lib/setup/memory-room";
 
 export interface JobView {
   id: string;
@@ -16,7 +17,7 @@ export interface JobView {
   progress: number | null;
   stage: string | null;
   error: string | null;
-  /** A forge with a hosted engine that has not finished. */
+  /** Stop does something now: it waits, models load for it, or a hosted engine makes it. */
   canStop?: boolean;
   /** Set at enqueue for stems/midi jobs; set on success for generate jobs. */
   songId: string | null;
@@ -53,6 +54,8 @@ export interface HealthView {
     llmInitialized: boolean;
     loadedModel: string | null;
     loadedLmModel: string | null;
+    /** Its program was started and is not up yet. */
+    booting?: boolean;
     /** Its files are in the engine folder. It can also run from somewhere else. */
     installed?: boolean;
   };
@@ -72,6 +75,8 @@ export interface HealthView {
     ready: boolean;
     hint: string;
   };
+  /** The startup disk may be too full for a song made here. A paired phone gets no figures. */
+  shortDisk?: ShortDisk | null;
   /** The line that runs the installer again. Null on a paired phone. */
   setupCommand?: string | null;
   phone?: { enabled: boolean; listening?: boolean };
@@ -116,6 +121,7 @@ export interface SongView {
       startS: number;
       endS: number;
       words: Array<{ text: string; startS: number; endS: number }>;
+      estimated?: true;
     }>;
   } | null;
   stems?: StemView[];

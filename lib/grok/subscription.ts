@@ -6,12 +6,12 @@
  * local writer. It does not call xAI with XAI_API_KEY.
  */
 import os from "node:os";
-import { GrokBuildError, runGrokBuild, type GrokBuildOutput } from "@/cli/grok-build.ts";
+import { isErrorNamed } from "@/lib/error-name";
+import { type GrokBuildError, runGrokBuild, type GrokBuildOutput } from "@/cli/grok-build.ts";
 import {
   buildGrokMessages,
   LYRICS_WANTED,
   parseGrokPlan,
-  UnusableReplyError,
   type ChatMessage,
   type SongPlan,
   type Wanted,
@@ -64,7 +64,7 @@ export function friendlySubscriptionError(err: unknown, willFallback: boolean): 
 
 /** What happened, in one sentence. The caller adds what happens next. */
 export function explainSubscriptionError(err: unknown, wanted: Wanted = LYRICS_WANTED): string {
-  if (err instanceof GrokBuildError) {
+  if (isErrorNamed<GrokBuildError>(err, "GrokBuildError")) {
     if (err.kind === "unauthenticated") {
       return "Grok Build is not signed in. Open Terminal and run `grok login`.";
     }
@@ -75,7 +75,7 @@ export function explainSubscriptionError(err: unknown, wanted: Wanted = LYRICS_W
     return err.message;
   }
   const message = err instanceof Error ? err.message : "";
-  if (err instanceof UnusableReplyError || /declined|didn't return structured lyrics|empty reply/i.test(message)) {
+  if (isErrorNamed(err, "UnusableReplyError") || /declined|didn't return structured lyrics|empty reply/i.test(message)) {
     return `Grok Build didn't return ${wanted.answer}.`;
   }
   return "Grok Build didn't answer.";

@@ -228,6 +228,8 @@ main() {
   trap cleanup EXIT
   # Where a later shell of this person looks for the wavesmith command's Node.
   local person_path="$PATH"
+  # No usage reports to the makers of Next.js. See next.config.ts.
+  export NEXT_TELEMETRY_DISABLED=1
 
   local demo=0 arg
   for arg in "$@"; do
@@ -602,6 +604,7 @@ main() {
     set_demo "$DEST/.env"
     note "Demo mode is on (MOCK_ENGINE=1 in .env)"
   fi
+  note "This downloads the parts of the app. That can take many minutes (15 on a slow external disk in our test), and at times nothing new is shown."
   if [[ "$os" == "Darwin" ]]; then
     (cd "$DEST" && pnpm install)
   else

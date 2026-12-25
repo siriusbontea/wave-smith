@@ -22,6 +22,7 @@ import type { ServiceSummary } from "@/lib/providers/service";
 import { env } from "@/lib/env";
 import { engineInstalled } from "@/lib/engine/paths";
 import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
+import { forPhone, readShortDisk } from "@/lib/setup/memory-room";
 import { setupHint } from "@/lib/setup-hints";
 import { setupCommand } from "@/lib/setup/setup-command";
 
@@ -102,8 +103,10 @@ export async function GET(req?: Request) {
     }
   }
 
+  const onMac = req !== undefined && classifyRequest(req) === "mac";
   // Names the install folder, so only for the computer itself.
-  const installer = req && classifyRequest(req) === "mac" ? setupCommand() : null;
+  const installer = onMac ? setupCommand() : null;
+  const short = env.MOCK_ENGINE || musicEngine.id !== "local" ? null : readShortDisk(engine.modelsInitialized);
   const body = {
     app: "ok",
     version: "0.1.0",
@@ -131,6 +134,8 @@ export async function GET(req?: Request) {
             ? "Base weights are on disk. Extend loads them in place of turbo, then restores turbo."
             : setupHint(installer),
     },
+    // Only for songs made here. Demo mode loads no engine.
+    shortDisk: onMac ? short : forPhone(short),
     setupCommand: installer,
     phone: { enabled: phoneOn, listening: phoneOn && phoneGatewayListening() },
     timestamp: Date.now(),

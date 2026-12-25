@@ -23,9 +23,13 @@ import { gatewaySecret } from "@/lib/phone/secret";
 import { Queue } from "@/lib/queue";
 import { deleteSetting, setSetting } from "@/lib/settings/queries";
 import { downloadView, recoverDownloads, tooFull } from "@/lib/setup/downloads";
-import { modelReady } from "@/lib/setup/model-files";
+import { folderBytes, modelReady } from "@/lib/setup/model-files";
 import { setupCommand } from "@/lib/setup/setup-command";
 import type { DownloadView, SystemReport } from "@/lib/setup/recommend";
+import { waitFor } from "./wait";
+
+/** Loading models has a request of its own (tests/patient-fetch.test.ts). Here it goes to the same stand-in as the rest. */
+vi.mock("@/lib/engine/patient-fetch", () => ({ patientFetch: (url: string, init: RequestInit) => fetch(url, init) }));
 
 const SMALL = "acestep-5Hz-lm-0.6B";
 const STANDARD = "acestep-5Hz-lm-1.7B";
@@ -99,10 +103,10 @@ const alive = (pid: number) => {
   }
 };
 /** An ended process keeps its number until the system has cleared it away, a moment later. */
-const gone = (pid: number) => vi.waitFor(() => expect(alive(pid)).toBe(false), 5000);
+const gone = (pid: number) => waitFor(() => expect(alive(pid)).toBe(false));
 const grandchild = async () => {
   const file = path.join(bin, "grandchild");
-  await vi.waitFor(() => expect(fs.readFileSync(file, "utf8").trim()).toMatch(/^\d+$/), 5000);
+  await waitFor(() => expect(fs.readFileSync(file, "utf8").trim()).toMatch(/^\d+$/));
   return Number(fs.readFileSync(file, "utf8"));
 };
 
@@ -129,12 +133,12 @@ const post = (body: unknown, headers?: Record<string, string>) => call(POST, "PO
 const patch = (body: unknown, headers?: Record<string, string>) => call(PATCH, "PATCH", body, headers);
 const start = (planningModel: string) => post({ action: "start", planningModel });
 const report = async () => (await call(GET, "GET")).body as unknown as SystemReport;
-const ended = () => vi.waitFor(() => {
+const ended = () => waitFor(() => {
   const view = downloadView();
   expect(view?.state).not.toBe("running");
   expect(view).not.toBeNull();
   return view!;
-}, 15_000);
+});
 const setup = (running: boolean) => {
   const file = path.join(env.dataDir, "setup-progress.json");
   if (running) fs.writeFileSync(file, JSON.stringify({ running: true, phase: "weights", message: "Downloading" }));
@@ -179,6 +183,28 @@ afterAll(() => {
   env.ENGINE_DIR = original.engine;
   process.env.PATH = original.path;
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("how much of a download has arrived", () => {
+  it("counts what was written, not the length an unfinished file already has", () => {
+    const dir = fs.mkdtempSync(path.join(root, "sparse-"));
+    const file = path.join(dir, "weights.incomplete");
+    const fd = fs.openSync(file, "w");
+    const piece = Buffer.alloc(1024 * 1024, 1);
+    // The downloader writes the last piece first. The file then says 64 MB, and 1 MB is there.
+    fs.writeSync(fd, piece, 0, piece.length, 63 * piece.length);
+    fs.fsyncSync(fd);
+    expect(fs.statSync(file).size).toBe(64 * piece.length);
+    const first = folderBytes(dir);
+    expect(first).toBeGreaterThanOrEqual(piece.length);
+    expect(first).toBeLessThan(8 * piece.length);
+    // The length stays the same while more arrives. The count must move, or the download looks stalled and is stopped.
+    fs.writeSync(fd, piece, 0, piece.length, 0);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    expect(folderBytes(dir)).toBeGreaterThan(first);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe("is a model whole", () => {
@@ -338,11 +364,11 @@ describe("a download that Wavesmith did not see end", () => {
     mode("hang");
     await start(SMALL);
     const pid = await grandchild();
-    const child = await vi.waitFor(() => {
+    const child = await waitFor(() => {
       const found = (JSON.parse(fs.readFileSync(lock, "utf8")) as { child: Proc | null }).child;
       expect(found).not.toBeNull();
       return found!;
-    }, 5000);
+    });
     delete (globalThis as { __wavesmithDownloads?: unknown }).__wavesmithDownloads;
     fs.writeFileSync(lock, JSON.stringify({ model: SMALL, owner: owner(child), child }));
     return { child, pid };
@@ -408,7 +434,7 @@ describe("a hang-up", () => {
     expect(pids.map(alive)).toEqual([true, true]);
     app.kill("SIGHUP");
     expect(await ended).toBe(129);
-    await vi.waitFor(() => expect(pids.map(alive)).toEqual([false, false]), 5000);
+    await waitFor(() => expect(pids.map(alive)).toEqual([false, false]));
   });
 
   it("hang-up handling is in place once a download has started", async () => {
@@ -452,11 +478,11 @@ describe("the choice of a planning model", () => {
   async function forge() {
     const queue = new Queue({ engine: new ColdEngine(), pollMs: 5 });
     const id = queue.enqueue("generate", { prompt: "calm piano", lyrics: "", instrumental: true, variations: 1 });
-    return vi.waitFor(() => {
+    return waitFor(() => {
       const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, id)).get()!;
       expect(["succeeded", "failed"]).toContain(job.status);
       return job;
-    }, 10_000);
+    });
   }
 
   it("a damaged Standard is never sent: Small is used, and the page and the job say so", async () => {
@@ -701,7 +727,7 @@ describe("the writing model in Ollama", () => {
   it("cancel hangs up", async () => {
     const { wasAborted } = pull([{ digest: "a", total: 100, completed: 10 }], true);
     await startWriter();
-    await vi.waitFor(() => expect(downloadView()?.completedBytes).toBe(10));
+    await waitFor(() => expect(downloadView()?.completedBytes).toBe(10));
     expect((await post({ action: "cancel" })).status).toBe(200);
     expect(wasAborted()).toBe(true);
     expect(downloadView()?.state).toBe("cancelled");

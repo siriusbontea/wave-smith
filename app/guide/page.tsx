@@ -13,6 +13,7 @@ import { headers } from "next/headers";
 import type { ReactNode } from "react";
 import { Shot } from "@/components/guide/shot";
 import { classifyRequest } from "@/lib/phone/access";
+import { DISK_ROOM_GB, LOADED_ROOM_GB, LONGER_ROOM_GB } from "@/lib/setup/room-limits";
 import { setupCommand } from "@/lib/setup/setup-command";
 
 export const metadata: Metadata = { title: "Guide · Wavesmith" };
@@ -122,6 +123,10 @@ const sections = (lines: Lines): Section[] => [
         >
           Songs are made one at a time. You can press Forge again while one is being made, and the next one waits here.
         </Shot>
+        <p>
+          <B>Stop</B> ends a song while it waits or while the models load. Once the engine on this computer has begun a song, it
+          cannot be stopped.
+        </p>
       </>
     ),
   },
@@ -331,7 +336,8 @@ const sections = (lines: Lines): Section[] => [
           alt="Make it longer: the choices +15s and +30s, a box for new words at the end, and the button Make it longer."
         />
         <p>
-          This takes longer than a new song, because the engine has to load another model first. The longer version is saved as a new song. If the result is not longer, nothing is saved
+          This takes longer than a new song and needs more room, because the engine has to load another model first. The page
+          says what it needed on one Mac. The longer version is saved as a new song. If the result is not longer, nothing is saved
           and Wavesmith says so. This needs the music engine on this computer.
         </p>
       </>
@@ -345,7 +351,8 @@ const sections = (lines: Lines): Section[] => [
         <p>
           At first Wavesmith only estimates when each line is sung. If a changed section starts too early or too late, choose
           the <B>Vocal language</B> and press <B>Time the lyrics</B>. A tool on this computer listens to the song and finds when
-          each word is sung.
+          each word is sung. Lines it did not hear clearly get a guess between the lines around them, and are marked{" "}
+          <B>estimated</B>.
         </p>
         <Shot
           name="timing"
@@ -354,7 +361,8 @@ const sections = (lines: Lines): Section[] => [
           The times in this picture are estimates, as the panel says.
         </Shot>
         <p>
-          If you split the song into parts first, the tool listens to the voice alone. If you change the lyrics text later, time
+          If the tool hears fewer than half of the lines, the page says so and the times stay as they were. A short song often does
+          not sing every line. If you split the song into parts first, the tool listens to the voice alone. If you change the lyrics text later, time
           them again.
         </p>
       </>
@@ -653,8 +661,18 @@ const sections = (lines: Lines): Section[] => [
             <code>wavesmith start</code>.
           </li>
           <li>
+            <B>The music engine is starting.</B> Nothing is wrong. The first time after an installation this can take a few
+            minutes. You can already press Forge: your song waits for the engine.
+          </li>
+          <li>
             <B>The music engine loads its models when you make the first song.</B> Nothing is wrong. Press Forge on{" "}
             <To href="/">Create</To>, once. While the models load for your song, the line says so.
+          </li>
+          <li>
+            <B>The computer gets slow while a song is made.</B> For a moment in each song the music engine needs more
+            than a 32 GB Mac’s memory, and macOS writes the rest to the startup disk. Close large programs, and have{" "}
+            {DISK_ROOM_GB} GB free there before the first song after a start, and {LONGER_ROOM_GB} GB before Make it longer.
+            Wavesmith warns you when there is less. For later songs less is enough, and it warns below {LOADED_ROOM_GB} GB. <code>wavesmith stop</code> gives the memory back.
           </li>
           <li>
             <B>The music engine is busy or not answering.</B> If the line stays, type <code>wavesmith stop</code>, then{" "}

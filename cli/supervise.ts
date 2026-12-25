@@ -119,7 +119,13 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
     {
       cwd: root,
       // It reads the settings files itself. Read twice, a value with a $ in it would change.
-      env: { ...process.env, PORT: env.PORT, HOSTNAME: env.HOSTNAME },
+      env: {
+        ...process.env,
+        PORT: env.PORT,
+        HOSTNAME: env.HOSTNAME,
+        // So that the app can tell an engine that is not up yet from one that is not running.
+        ...(enginePid ? { WAVESMITH_ENGINE_PID: String(enginePid) } : {}),
+      },
       detached: true,
       stdio: "inherit",
     },
@@ -149,7 +155,7 @@ function readText(file: string): string | null {
   }
 }
 
-async function waitFor(url: string, budgetMs: number): Promise<boolean> {
+export async function waitFor(url: string, budgetMs: number): Promise<boolean> {
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     try {

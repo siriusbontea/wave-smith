@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { InfoTip } from "@/components/info-tip";
+import { ShortDiskWarning } from "@/components/short-disk";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -54,8 +55,12 @@ import {
   useCreateDraft,
 } from "@/lib/create/draft";
 import { sentenceStart } from "@/lib/providers/catalog";
+import { singableLines } from "@/lib/lyrics/timings";
 import { VOCAL_LANGUAGES, VOCAL_LANGUAGE_LABELS, type VocalLanguage } from "@/lib/lyrics/language";
 import { isTimeSignature, KEY_SCALES, TIME_SIGNATURES } from "@/lib/music";
+
+/** The most lines a recogniser found in a 30-second song: docs/ENGINE_NOTES.md §9a. */
+const LINES_IN_30_SECONDS = 3;
 
 /** Six one-click presets (spec §9.2). */
 const PRESETS = [
@@ -267,6 +272,9 @@ export function CreateForm() {
   }
 
   const canForge = prompt.trim().length > 0 && !forgeMutation.isPending && !held.busy && !healthError && !waitForSetup;
+  // Only for the length that was measured, and only for the engine it was measured with.
+  const sungLines = instrumental ? 0 : singableLines(lyrics).length;
+  const tooManyLines = !hosted && duration === "30" && sungLines > LINES_IN_30_SECONDS;
   const connection = health?.connection;
   const service = connection?.service;
   const { hosted: writerName, available: lyricsAvailable } = currentWriter(health);
@@ -730,6 +738,14 @@ export function CreateForm() {
           Couldn&apos;t reach Wavesmith. Is it still running?
         </p>
       )}
+      {tooManyLines ? (
+        <p className="text-sm" role="status" data-testid="too-many-lines">
+          These lyrics have {sungLines} lines, and a 30-second song may not sing them all. In our tests on one Mac, 30
+          seconds held at most two or three of six lines. A speech recogniser counted them; nobody checked by ear. For more
+          of the words, choose a longer Length.
+        </p>
+      ) : null}
+      <ShortDiskWarning need="song" button="Forge" />
       <Button
         size="lg"
         data-testid="forge"

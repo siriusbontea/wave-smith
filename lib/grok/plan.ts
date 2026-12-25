@@ -6,6 +6,7 @@
  * module (see lib/grok/mode.ts).
  */
 import { z } from "zod";
+import { isErrorNamed } from "@/lib/error-name";
 import { describeVocalLanguage } from "@/lib/lyrics/language";
 import type { LyricsBrief } from "@/lib/lyrics/types";
 
@@ -301,10 +302,10 @@ export function friendlyGrokError(err: unknown, willFallback: boolean): string {
 
 /** What happened, in one sentence. The caller adds what happens next. */
 export function explainGrokError(err: unknown, wanted: Wanted = LYRICS_WANTED): string {
-  if (err instanceof GrokRefusalError) {
+  if (isErrorNamed(err, "GrokRefusalError")) {
     return `Grok declined this ${wanted.request}.`;
   }
-  if (err instanceof GrokUnconfiguredError) {
+  if (isErrorNamed(err, "GrokUnconfiguredError")) {
     return "Grok hybrid is on, but no API key is set.";
   }
   const msg = err instanceof Error ? err.message : "";
@@ -317,7 +318,7 @@ export function explainGrokError(err: unknown, wanted: Wanted = LYRICS_WANTED): 
   if (/offline|network|fetch|timed out|timeout|ECONN|ENOTFOUND|aborted/i.test(msg)) {
     return "Couldn't reach Grok.";
   }
-  if (err instanceof UnusableReplyError || /structured lyrics|empty reply/i.test(msg)) {
+  if (isErrorNamed(err, "UnusableReplyError") || /structured lyrics|empty reply/i.test(msg)) {
     return `Grok answered, but not with ${wanted.answer} Wavesmith can use.`;
   }
   return "Grok didn't answer.";

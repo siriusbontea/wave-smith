@@ -20,6 +20,9 @@ import fs from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { env } from "@/lib/env";
+import { engineBooting, noteEngineAnswered } from "@/lib/engine/booting";
+import { isErrorNamed } from "@/lib/error-name";
+import { patientFetch } from "@/lib/engine/patient-fetch";
 import { assertLoopbackBaseUrl } from "@/lib/phone/loopback";
 import {
   type EngineClient,
@@ -29,10 +32,14 @@ import {
   type EnhanceRequest,
   type EnhanceResult,
   type GenerateRequest,
+  ENGINE_LOAD_TOO_SLOW,
   EngineLmUnavailableError,
   EngineOfflineError,
   stripLmArtifacts,
 } from "./types";
+
+/** ENGINE_LOAD_TOO_SLOW names this time. */
+const LOAD_MODELS_MS = 15 * 60_000;
 
 /** Engine response envelope (ENGINE_NOTES §3). */
 interface Envelope<T> {
@@ -98,17 +105,18 @@ export class AceStepClient implements EngineClient {
   private async request<T>(
     path: string,
     init?: RequestInit & { timeoutMs?: number },
+    send?: (url: string, signal: AbortSignal) => Promise<Response>,
   ): Promise<Envelope<T>> {
     const { timeoutMs = 10_000, ...rest } = init ?? {};
+    const signal = AbortSignal.timeout(timeoutMs);
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}${path}`, {
-        ...rest,
-        signal: AbortSignal.timeout(timeoutMs),
-        cache: "no-store",
-      });
+      res = send
+        ? await send(`${this.baseUrl}${path}`, signal)
+        : await fetch(`${this.baseUrl}${path}`, { ...rest, signal, cache: "no-store" });
     } catch (err) {
       if (err instanceof Error && err.name === "TimeoutError") {
+        if (path === "/v1/init") throw new Error(ENGINE_LOAD_TOO_SLOW);
         throw new EngineOfflineError(`Engine timed out on ${path}`);
       }
       throw new EngineOfflineError(`Engine unreachable on ${path}`);
@@ -133,6 +141,7 @@ export class AceStepClient implements EngineClient {
         loaded_model?: string | null;
         loaded_lm_model?: string | null;
       }>("/health", { timeoutMs: 3000 });
+      noteEngineAnswered();
       const data = body.data ?? {};
       const modelsInitialized = data.models_initialized === true;
       return {
@@ -143,12 +152,14 @@ export class AceStepClient implements EngineClient {
         loadedLmModel: data.loaded_lm_model ?? null,
       };
     } catch (err) {
-      if (err instanceof EngineOfflineError) {
+      if (isErrorNamed(err, "EngineOfflineError")) {
         // A timeout (TCP connected, no response) is the engine's lazy-init
         // event-loop hang — report "starting", not "offline" (ENGINE_NOTES §2).
-        const starting = err.message.includes("timed out");
+        const hanging = err.message.includes("timed out");
+        const booting = !hanging && engineBooting(this.baseUrl);
         return {
-          state: starting ? "starting" : "offline",
+          state: hanging || booting ? "starting" : "offline",
+          ...(booting ? { booting } : {}),
           modelsInitialized: false,
           llmInitialized: false,
           loadedModel: null,
@@ -159,18 +170,16 @@ export class AceStepClient implements EngineClient {
     }
   }
 
+  /** Answers when the models are loaded: about 45 s from a fast disk, more than 5 minutes from a slow one. */
+  private loadModels(what: Record<string, unknown>): Promise<Envelope<unknown>> {
+    return this.request<unknown>("/v1/init", { timeoutMs: LOAD_MODELS_MS }, (url, signal) =>
+      patientFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(what), signal }),
+    );
+  }
+
   async warmUp(): Promise<void> {
-    // Runs in the engine's thread executor — /health stays responsive. Slow by
-    // nature (~45 s with weights on disk; much longer on first-ever download).
-    const body = await this.request<unknown>("/v1/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        init_llm: true,
-        lm_model_path: await this.planningModel(),
-      }),
-      timeoutMs: 900_000,
-    });
+    // Runs in the engine's thread executor — /health stays responsive.
+    const body = await this.loadModels({ init_llm: true, lm_model_path: await this.planningModel() });
     if (body.code !== 200) {
       throw new Error(`Engine warm-up failed: ${body.error ?? `code ${body.code}`}`);
     }
@@ -179,17 +188,7 @@ export class AceStepClient implements EngineClient {
   async useDitModel(model: string): Promise<void> {
     // Slot 1 is the only resident DiT. Switching replaces turbo with base (or
     // the reverse) instead of keeping both loaded — see ENGINE_NOTES.
-    const body = await this.request<unknown>("/v1/init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        slot: 1,
-        init_llm: true,
-        lm_model_path: await this.planningModel(),
-      }),
-      timeoutMs: 900_000,
-    });
+    const body = await this.loadModels({ model, slot: 1, init_llm: true, lm_model_path: await this.planningModel() });
     if (body.code !== 200) {
       throw new Error(`Could not load ${model}: ${body.error ?? `code ${body.code}`}`);
     }

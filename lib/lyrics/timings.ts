@@ -17,6 +17,8 @@ export interface LineTiming {
   startS: number;
   endS: number;
   words: WordTiming[];
+  /** The aligner did not hear this line. Its times are a guess between its neighbours. */
+  estimated?: true;
 }
 
 export interface LyricTimings {
@@ -102,7 +104,87 @@ interface AlignerLine {
   words?: unknown;
 }
 
-/** Validate the aligner's stdout. Returns null when the payload is unusable. */
+/**
+ * Which lines did the aligner hear? It always answers. For words it did not find it
+ * gives times of no length, piled up at one moment. So a line counts as heard when it
+ * has a length and more than half of its words have one.
+ */
+function wasHeard(line: LineTiming): boolean {
+  const placed = line.words.filter((word) => word.endS > word.startS).length;
+  // Stored lines can come without words. Then only the length can be judged.
+  return !line.estimated && line.endS > line.startS && (line.words.length === 0 || placed * 2 > line.words.length);
+}
+
+/**
+ * Below this share of heard lines the whole answer is refused. Real answers, counted
+ * on 2026-12-24 with wasHeard() (tests/fixtures/aligner-answers.json):
+ *
+ *   22 of 28   a full song, whole mix. Kept: several starts are within 3 s of a
+ *              separate transcription of the same song
+ *   20 of 28   the voice track of that song. Kept, for the same reason
+ *   18 of 28   another full song, whole mix. Kept: most of its heard lines start within
+ *              3 s of its transcription, and the lines that piled up are left out
+ *    1 of 6    a 30-second song that does not sing all its lines. Refused
+ *    0 of 6    a piano piece without a voice. Refused
+ *
+ * Nothing between 1 of 6 and 18 of 28 was seen, so half is our choice.
+ */
+const HEARD_LIMIT = 1 / 2;
+
+/** Words spread evenly over a span, for a line that was not heard. */
+function guessLine(line: LineTiming, startS: number, endS: number): LineTiming {
+  const each = (endS - startS) / Math.max(1, line.words.length);
+  return {
+    text: line.text,
+    startS: roundTenth(startS),
+    endS: roundTenth(endS),
+    words: line.words.map((word, i) => ({
+      text: word.text,
+      startS: roundTenth(startS + i * each),
+      endS: roundTenth(startS + (i + 1) * each),
+    })),
+    estimated: true,
+  };
+}
+
+/**
+ * Keep the lines that were heard, as they are. Lines between two of them share the
+ * time between those two by their length in letters. Before the first and after the
+ * last heard line there is only one neighbour, so they get the pace of the heard
+ * lines. Null when few lines were heard. A second run changes nothing.
+ */
+export function keepHeardLines(lines: LineTiming[], durationS: number | null): LineTiming[] | null {
+  const heard = lines.filter(wasHeard);
+  if (heard.length === 0 || heard.length < lines.length * HEARD_LIMIT) return null;
+  const letters = (some: LineTiming[]) => some.reduce((sum, line) => sum + Math.max(1, line.text.length), 0);
+  const pace = heard.reduce((sum, line) => sum + line.endS - line.startS, 0) / letters(heard);
+  const out: LineTiming[] = [];
+  for (let i = 0; i < lines.length; ) {
+    if (wasHeard(lines[i]!)) {
+      out.push(lines[i]!);
+      i += 1;
+      continue;
+    }
+    let next = i;
+    while (next < lines.length && !wasHeard(lines[next]!)) next += 1;
+    const run = lines.slice(i, next);
+    const need = letters(run) * pace;
+    const before = lines[i - 1]?.endS;
+    const after = lines[next]?.startS;
+    const from = before ?? Math.max(0, (after ?? 0) - need);
+    const to = Math.max(from, after ?? Math.min(durationS && durationS > 0 ? durationS : Infinity, from + need));
+    let cursor = from;
+    for (const line of run) {
+      const end = cursor + ((to - from) * Math.max(1, line.text.length)) / letters(run);
+      out.push(guessLine(line, cursor, end));
+      cursor = end;
+    }
+    i = next;
+  }
+  return out;
+}
+
+/** Validate the aligner's stdout. Returns null when the payload is unusable, also when few lines were heard. */
 export function parseAlignerPayload(raw: unknown, durationS: number): LyricTimings | null {
   if (!raw || typeof raw !== "object") return null;
   const linesRaw = (raw as { lines?: unknown }).lines;
@@ -135,8 +217,8 @@ export function parseAlignerPayload(raw: unknown, durationS: number): LyricTimin
       words,
     });
   }
-  if (lines.length === 0) return null;
-  return { source: "aligned", lines };
+  const kept = keepHeardLines(lines, durationS);
+  return kept && { source: "aligned", lines: kept };
 }
 
 function readSeconds(value: unknown): number | null {
@@ -145,7 +227,7 @@ function readSeconds(value: unknown): number | null {
 }
 
 /** Read timings written by the aligner job. Accepts start/end (aligner stdout) and startS/endS (stored). */
-export function parseStoredTimings(raw: string | null | undefined): LyricTimings | null {
+export function parseStoredTimings(raw: string | null | undefined, durationS: number | null = null): LyricTimings | null {
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -162,6 +244,7 @@ export function parseStoredTimings(raw: string | null | undefined): LyricTimings
         startS?: unknown;
         endS?: unknown;
         words?: unknown;
+        estimated?: unknown;
       };
       const wordsRaw = Array.isArray(row.words) ? row.words : [];
       const words: WordTiming[] = [];
@@ -182,10 +265,18 @@ export function parseStoredTimings(raw: string | null | undefined): LyricTimings
       const startS = readSeconds(row.startS) ?? words[0]?.startS ?? null;
       const endS = readSeconds(row.endS) ?? words[words.length - 1]?.endS ?? null;
       if (startS == null || endS == null) continue;
-      lines.push({ text, startS: roundTenth(startS), endS: roundTenth(Math.max(startS, endS)), words });
+      lines.push({
+        text,
+        startS: roundTenth(startS),
+        endS: roundTenth(Math.max(startS, endS)),
+        words,
+        ...(row.estimated === true ? { estimated: true as const } : {}),
+      });
     }
     if (lines.length === 0) return null;
-    return { source, lines };
+    // An earlier version kept times that were not heard, without a mark. The same rule sorts them out here.
+    const kept = source === "aligned" ? keepHeardLines(lines, durationS) : lines;
+    return kept && { source, lines: kept };
   } catch {
     return null;
   }

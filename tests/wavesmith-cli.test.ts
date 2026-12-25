@@ -2,9 +2,10 @@
  * wavesmith's command decisions: arguments, the pid lock, ports, and doctor.
  * The machine is a fake. Nothing here binds a port or shells out.
  */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "../cli/args.ts";
@@ -30,6 +31,7 @@ import { addressesOnPort, assessPort, parseLsof, parseProcNet, parseSs } from ".
 import { realIo } from "../cli/real-io.ts";
 import { run } from "../cli/run.ts";
 import { engineEnvironment } from "../cli/supervise.ts";
+import { waitFor } from "./wait";
 
 function installerProgress(): string {
   return JSON.stringify({
@@ -156,7 +158,7 @@ function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
       return true;
     },
     releaseStartLock() {},
-    async waitUntilListening() {
+    async waitUntilAnswering() {
       return true;
     },
     listenAddresses() {
@@ -875,13 +877,12 @@ describe("process identity", () => {
       stdio: "ignore",
     });
     // bash replaces itself with sleep a moment after it starts.
-    const identity = await vi.waitFor(
+    const identity = await waitFor(
       () => {
         const found = readProcessIdentity(child.pid as number);
         expect(found?.executable).toMatch(/\/(sleep|coreutils|busybox)$/);
         return found;
       },
-      { timeout: 3_000, interval: 50 },
     );
     expect(identity?.command).toContain(SUPERVISOR_MARKER);
     expect(
@@ -1576,7 +1577,54 @@ describe("the engine's environment", () => {
   });
 });
 
+describe("commands that only read", () => {
+  it.each([["help"], ["status"], ["doctor"], ["logs"]])("only read, and create no folder: %s", (command) => {
+    const home = realTempDir("wavesmith-reads-");
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PORT: "39917" };
+      delete env.WAVESMITH_STATE_DIR;
+      delete env.XDG_STATE_HOME;
+      const ran = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "cli/main.ts", command], {
+        env,
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(ran.stdout.length, ran.stderr).toBeGreaterThan(0);
+      // doctor asks pnpm and other programs for their version, and those may keep files of their own.
+      const ours = fs.readdirSync(home, { recursive: true }).filter((name) => /wavesmith/i.test(String(name)));
+      expect(command === "doctor" ? ours : fs.readdirSync(home)).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 90_000);
+});
+
 describe("uninstall leftovers", () => {
+  /** launchctl in a Mac where the login item is there and cannot be ended. `print`: its answer about the service. */
+  function stuckLoginItem(print: number) {
+    const io = fakeIo();
+    io.written["/Users/ada/Library/LaunchAgents/com.wavesmith.login.plist"] = "<plist/>";
+    io.exec = (command, args) => {
+      io.execs.push([command, ...args]);
+      return { code: args[0] === "print" ? print : 5 };
+    };
+    return io;
+  }
+
+  it.each(["uninstall", "login off"])("a login item that macOS keeps is said plainly: %s", async (command) => {
+    const io = stuckLoginItem(0);
+    expect(await run(command.split(" "), io)).toBe(1);
+    expect(io.err).toContain("macOS did not end the login item.");
+    expect(io.out).not.toMatch(/is removed from the menu bar|Launch at login is off/);
+    expect(io.removed).toContain("/Users/ada/Library/LaunchAgents/com.wavesmith.login.plist");
+  });
+
+  it("a login item that was not registered is no problem", async () => {
+    const io = stuckLoginItem(113);
+    expect(await run(["uninstall"], io)).toBe(0);
+    expect(io.err).toBe("");
+  });
+
   it("boots out the login item even when launchctl fails", async () => {
     const io = fakeIo();
     io.exec = (command, args) => {
@@ -1586,6 +1634,30 @@ describe("uninstall leftovers", () => {
     expect(await run(["uninstall"], io)).toBe(0);
     expect(io.execs.some((row) => row[0] === "launchctl" && row[1] === "bootout")).toBe(true);
   });
+
+  it("does not pass on launchctl's advice to try as root, and still shows what other programs say", () => {
+    const dir = realTempDir("wavesmith-bootout-");
+    try {
+      fs.writeFileSync(path.join(dir, "launchctl"), '#!/bin/sh\necho "$1 failed: try as root" >&2\nexit 5\n', { mode: 0o755 });
+      const file = path.join(dir, "bootout.ts");
+      fs.writeFileSync(
+        file,
+        `import { realIo } from ${JSON.stringify(path.join(process.cwd(), "cli/real-io.ts"))};
+const io = realIo();
+console.log(io.exec("launchctl", ["bootout", "gui/0", "/nothing"]).code, io.exec("launchctl", ["bootstrap", "gui/0", "/nothing"]).code);
+`,
+      );
+      const ran = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", file], {
+        env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}`, WAVESMITH_STATE_DIR: path.join(dir, "state") },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(ran.stdout.trim()).toBe("5 5");
+      expect(ran.stderr.trim()).toBe("bootstrap failed: try as root");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("removes the PATH lines and the configured data and engine directories", async () => {
     const io = fakeIo();
@@ -1869,6 +1941,32 @@ describe("uninstall leftovers", () => {
     } finally {
       if (previous === undefined) delete process.env.WAVESMITH_STATE_DIR;
       else process.env.WAVESMITH_STATE_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a start is ready when the page answers, not when the port opens", async () => {
+    // Right after the port opens, the app refuses every request for about a second.
+    const dir = realTempDir("wavesmith-state-");
+    const previous = process.env.WAVESMITH_STATE_DIR;
+    process.env.WAVESMITH_STATE_DIR = dir;
+    let asked = 0;
+    const server = http.createServer((_, res) => {
+      asked += 1;
+      res.writeHead(asked < 3 ? 403 : 200).end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      expect(await realIo().waitUntilAnswering(port, 10_000)).toBe(true);
+      expect(asked).toBe(3);
+      asked = -1000;
+      expect(await realIo().waitUntilAnswering(port, 600)).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.WAVESMITH_STATE_DIR;
+      else process.env.WAVESMITH_STATE_DIR = previous;
+      await new Promise((resolve) => server.close(resolve));
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

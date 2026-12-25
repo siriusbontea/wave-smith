@@ -31,6 +31,8 @@ export interface EngineHealth {
   /** Configured primary DiT name as reported (NOT a load indicator). */
   loadedModel: string | null;
   loadedLmModel: string | null;
+  /** Started beside the app, and not up yet. The state is then "starting". */
+  booting?: boolean;
   /** Hosted engines only: what is missing, in plain words. */
   problem?: string | null;
 }
@@ -181,6 +183,10 @@ export class EngineLmUnavailableError extends Error {
 /** Said by a failed job and by Enhance. Stop comes first: while the page still answers, start alone does nothing. */
 export const ENGINE_NOT_RUNNING =
   "The music engine is not running. On the computer, type wavesmith stop, then wavesmith start.";
+
+/** Said when the models were not loaded in LOAD_MODELS_MS. */
+export const ENGINE_LOAD_TOO_SLOW =
+  "The music engine took too long to load its models, so Wavesmith stopped waiting after 15 minutes. Close large programs to free memory. Then, on the computer, type wavesmith stop, then wavesmith start, and forge again.";
 
 /** Engine process unreachable (connection refused / timeout). */
 export class EngineOfflineError extends Error {

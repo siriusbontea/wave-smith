@@ -43,7 +43,7 @@ export function toDTO(row: Song): SongDTO {
   } catch {
     /* leave empty */
   }
-  return { ...row, tags, favorite: row.favorite, lyricTimings: parseStoredTimings(row.lyricTimings) };
+  return { ...row, tags, favorite: row.favorite, lyricTimings: parseStoredTimings(row.lyricTimings, row.durationS) };
 }
 
 export function listSongs(): SongDTO[] {

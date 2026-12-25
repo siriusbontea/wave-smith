@@ -13,7 +13,8 @@ import { z } from "zod";
 import { getEngineClient } from "@/lib/engine";
 import { hostedEngineInUse } from "@/lib/engine/choice";
 import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
-import { ENGINE_NOT_RUNNING, EngineLmUnavailableError, EngineOfflineError } from "@/lib/engine/types";
+import { ENGINE_NOT_RUNNING } from "@/lib/engine/types";
+import { isErrorNamed } from "@/lib/error-name";
 import { classifyRequest } from "@/lib/phone/access";
 import { hideFolders } from "@/lib/phone/hide-folders";
 
@@ -55,13 +56,13 @@ export async function POST(req: Request) {
   try {
     return NextResponse.json(await run);
   } catch (err) {
-    if (err instanceof EngineLmUnavailableError) {
+    if (isErrorNamed(err, "EngineLmUnavailableError")) {
       return NextResponse.json(
         { error: "The engine's language model is not loaded yet — try again shortly." },
         { status: 503 },
       );
     }
-    if (err instanceof EngineOfflineError) {
+    if (isErrorNamed(err, "EngineOfflineError")) {
       return NextResponse.json({ error: ENGINE_NOT_RUNNING }, { status: 503 });
     }
     const error = err instanceof Error ? err.message : "Enhance failed";

@@ -9,7 +9,7 @@ import { desc } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { classifyRequest } from "@/lib/phone/access";
 import { hideFolders } from "@/lib/phone/hide-folders";
-import { getQueue, hostedEngineOfJob } from "@/lib/queue";
+import { getQueue } from "@/lib/queue";
 
 export const dynamic = "force-dynamic";
 
@@ -60,7 +60,7 @@ export async function GET(req?: Request) {
       progress: row.progress,
       stage: queue.stages.get(row.id) ?? null,
       error: row.error && elsewhere ? hideFolders(row.error) : row.error,
-      canStop: (row.status === "queued" || row.status === "running") && hostedEngineOfJob(row) !== null,
+      canStop: queue.canStop(row),
       songId: row.songId,
       midiSource,
       result,

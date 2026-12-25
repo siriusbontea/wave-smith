@@ -180,13 +180,16 @@ read_record() {
 write_pid() {
   local pid="$1"
   local started="" command="" tries=0
-  while [[ "$tries" -lt 5 ]]; do
+  # For a moment the new process is still a copy of this script. A record that says so is never
+  # recognised again, and the page would be left running on the port Wavesmith needs.
+  while [[ "$tries" -lt 50 ]]; do
     tries=$((tries + 1))
     started="$(process_started "$pid")"
     command="$(process_command "$pid")"
-    if [[ -n "$started" && -n "$command" ]]; then
+    if [[ -n "$started" ]] && has_dev_server "$command"; then
       break
     fi
+    kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
   local tmp

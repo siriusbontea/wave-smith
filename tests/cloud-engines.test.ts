@@ -34,6 +34,7 @@ import { gatewaySecret } from "@/lib/phone/secret";
 import { clearServiceKey, saveServiceKey, serviceKeyPath } from "@/lib/providers/keys";
 import { getQueue, Queue } from "@/lib/queue";
 import { deleteSetting } from "@/lib/settings/queries";
+import { waitFor } from "./wait";
 
 const KEY = "hosted-test-do-not-leak-9Kq2";
 /** Ten seconds long, whatever length was asked for. */
@@ -74,14 +75,13 @@ async function forge(body: Record<string, unknown> = {}) {
 }
 
 async function finished(jobId: string) {
-  return vi.waitFor(
+  return waitFor(
     () => {
       const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId)).get()!;
       if (job.status === "queued" || job.status === "running") throw new Error("still working");
       return job;
     },
-    { timeout: 8000, interval: 20 },
-  );
+      );
 }
 
 /** Queues a forge and returns at once. */
@@ -115,7 +115,7 @@ function slowReply() {
   return { answer: (res: Response) => answer(res), hungUp: () => signal?.aborted ?? false };
 }
 
-const requests = (n: number) => vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(n), { timeout: 5000 });
+const requests = (n: number) => waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(n));
 /** Long enough for the queue to ask again, if it were going to. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 
@@ -619,11 +619,11 @@ describe("finished songs", () => {
     let copies = 0;
     // The queue sees the task only once it is over.
     const task = vi.spyOn(ElevenLabsEngine.prototype, "getTask").mockImplementation(async function (this: ElevenLabsEngine, id) {
-      return vi.waitFor(async () => {
+      return waitFor(async () => {
         const status = await realTask.call(this, id);
         if (status.state === "running") throw new Error("not yet");
         return status;
-      }, { timeout: 5000 });
+      });
     });
     const copy = vi.spyOn(ElevenLabsEngine.prototype, "downloadAudio").mockImplementation(async function (this: ElevenLabsEngine, url, dest) {
       copies += 1;
@@ -806,7 +806,7 @@ describe("ending a hosted forge early", () => {
     const id = await start(2);
     await requests(2);
     // This is what a crash at this moment would leave behind.
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, id)).get()!;
       expect(job.status).toBe("running");
       expect(resultOf(job)?.songIds).toEqual(songs().map((song) => song.id));

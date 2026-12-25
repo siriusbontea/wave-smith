@@ -8,6 +8,7 @@ import type { SystemReport } from "../lib/setup/recommend";
 import { dismissTourIfPresent } from "./helpers";
 
 const SMALL = "acestep-5Hz-lm-0.6B";
+const STANDARD = "acestep-5Hz-lm-1.7B";
 const LARGE = "acestep-5Hz-lm-4B";
 
 const LINE = "To get it, open Terminal and type wavesmith stop. Then paste this line and press Return: cd ~/Wavesmith && ./scripts/install.sh";
@@ -16,7 +17,7 @@ const LINE = "To get it, open Terminal and type wavesmith stop. Then paste this 
 async function pretend(page: Page, change: (report: SystemReport) => void): Promise<{ sent: unknown[]; report: SystemReport }> {
   const report = (await (await page.request.get("/api/system")).json()) as SystemReport;
   report.demo = false;
-  Object.assign(report.engine, { source: "engine", installed: true, usableGb: 25, recommended: LARGE, reason: "The music engine checked this computer.", inUse: "Standard (1.7B) is loaded now.", loaded: "acestep-5Hz-lm-1.7B" });
+  Object.assign(report.engine, { source: "engine", installed: true, usableGb: 25, recommended: LARGE, suggested: STANDARD, reason: "The music engine checked this computer.", inUse: "Standard (1.7B) is loaded now.", loaded: "acestep-5Hz-lm-1.7B" });
   for (const model of report.planning.models) model.state = model.name === LARGE ? "missing" : "ready";
   report.writer.ollama = "running";
   change(report);
@@ -65,6 +66,9 @@ test("a model can be chosen, and a missing one downloaded and cancelled", async 
   await expect(page.getByTestId("planning-status")).toContainText("Small (0.6B) takes over the next time the music engine loads its models");
 
   const large = page.getByTestId(`planning-${LARGE}`);
+  // The engine names Large. Wavesmith has not finished a song with it.
+  await expect(page.getByTestId("planning-advice")).toContainText("Suggested planning model: Standard (1.7B)");
+  await expect(large).not.toContainText("Suggested");
   await large.getByRole("button", { name: "Download" }).click();
   await expect(large.getByRole("progressbar", { name: "Downloading Large (4B)" })).toHaveAttribute("aria-valuenow", "25");
   await expect(large).toContainText("Downloading: 2.1 GB of 8.4 GB");
@@ -112,7 +116,7 @@ test("Cancel and Remove files each asks first, with the size, and declining chan
 
 test("a selected model that is too large has its own warning, and there is a way back", async ({ page }) => {
   const { sent } = await pretend(page, (report) => {
-    report.engine.recommended = SMALL;
+    Object.assign(report.engine, { recommended: SMALL, suggested: null });
     report.planning.models[1]!.larger = true;
   });
   await page.goto("/settings");
@@ -128,8 +132,7 @@ test("a selected model that is too large has its own warning, and there is a way
 test("a fallback, a stop and a computer without a suggestion are said in words", async ({ page }) => {
   const { report } = await pretend(page, (r) => {
     r.planning.next = { model: SMALL, note: "The files of Standard (1.7B) are missing or cut short, so Small (0.6B) is used instead.", stop: null };
-    r.engine.noneSuggested = true;
-    r.engine.recommended = SMALL;
+    Object.assign(r.engine, { noneSuggested: true, recommended: SMALL, suggested: null });
   });
   await page.goto("/settings");
   await expect(page.getByTestId("planning-status")).toContainText("so Small (0.6B) is used instead.");

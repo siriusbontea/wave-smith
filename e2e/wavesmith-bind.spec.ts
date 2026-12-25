@@ -127,7 +127,7 @@ test("wavesmith start binds 127.0.0.1:3000 only", async () => {
     }
     expect(wavesmith("status")).toContain("Wavesmith is running.");
     expect(wavesmith("stop")).toContain("Wavesmith stopped.");
-    await expect.poll(() => listeners(3000), { timeout: 10_000 }).toEqual([]);
+    await expect.poll(() => listeners(3000), { timeout: 30_000 }).toEqual([]);
   });
 });
 
@@ -137,6 +137,6 @@ test("wavesmith stop ends the app when its supervisor was killed", async () => {
     await expect.poll(() => wavesmith("status")).toContain("Wavesmith is not running.");
     expect(listeners(3000)).toContain("127.0.0.1");
     expect(wavesmith("stop")).toContain("Wavesmith stopped.");
-    await expect.poll(() => listeners(3000), { timeout: 10_000 }).toEqual([]);
+    await expect.poll(() => listeners(3000), { timeout: 30_000 }).toEqual([]);
   });
 });

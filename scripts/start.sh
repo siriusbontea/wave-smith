@@ -53,6 +53,8 @@ ENGINE_PID=$!
 
 (
   cd "$ROOT"
+  # So that the app can tell an engine that is not up yet from one that is not running.
+  export WAVESMITH_ENGINE_PID="$ENGINE_PID"
   pnpm start --hostname 127.0.0.1 --port "$APP_PORT" 2>&1 | sed 's/^/[app]    /'
 ) &
 APP_PID=$!

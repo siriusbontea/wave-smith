@@ -4,19 +4,18 @@
  * Polls GET /api/jobs at 1 s while any job is active, 5 s otherwise (spec §3:
  * polling, not SSE). Shows queued position, running progress + stage, and
  * terminal results. Fires a toast exactly once per completion by tracking
- * which terminal job ids have already been announced. A forge with a hosted
- * engine can be stopped here, and one that saved fewer songs than were asked
+ * which terminal job ids have already been announced. A job can be stopped here
+ * when its engine allows it, and a hosted forge that saved fewer songs than were asked
  * for reads as a warning: neither done nor failed.
  */
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { fetchJobs, stopJob, type JobView } from "@/lib/client/api";
-import { reportActionError } from "@/lib/client/report-error";
+import { StopJob } from "@/components/stop-job";
+import { fetchJobs, type JobView } from "@/lib/client/api";
 
 const HIDDEN_JOBS_KEY = "wavesmith.hiddenJobs";
 const HIDDEN_EVENT = "wavesmith-hidden-jobs";
@@ -181,24 +180,22 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
       {job.status === "queued" && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">Queued (position {queuePosition})…</span>
-          {job.canStop ? <StopButton id={job.id} /> : null}
+          <StopJob job={job} />
         </div>
       )}
       {job.status === "running" && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-4">
-            <span className="truncate text-muted-foreground">{job.stage ?? "Working…"}</span>
+            <span className="min-w-0 text-muted-foreground">{job.stage ?? "Working…"}</span>
             <span className="tabular-nums">{pct}%</span>
           </div>
           <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar"
             aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
             <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
           </div>
-          {job.canStop ? (
-            <div className="flex justify-end">
-              <StopButton id={job.id} />
-            </div>
-          ) : null}
+          <div className="flex justify-end empty:hidden">
+            <StopJob job={job} />
+          </div>
         </div>
       )}
       {job.status === "succeeded" && job.type === "generate" && job.result && "songIds" in job.result && (
@@ -223,26 +220,5 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
         <span className="text-destructive">{job.error ?? "Forge failed"}</span>
       )}
     </div>
-  );
-}
-
-/** Songs that are finished stay. The job's own message says what may still be charged. */
-function StopButton({ id }: { id: string }) {
-  const queryClient = useQueryClient();
-  const stop = useMutation({
-    mutationFn: () => stopJob(id),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["jobs"] }),
-    onError: (err) => reportActionError("Couldn't stop it", err),
-  });
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      data-testid="job-stop"
-      disabled={stop.isPending || stop.isSuccess}
-      onClick={() => stop.mutate()}
-    >
-      {stop.isPending || stop.isSuccess ? "Stopping…" : "Stop"}
-    </Button>
   );
 }

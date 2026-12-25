@@ -185,11 +185,32 @@ describe("what is in use, in words", () => {
   it.each([
     ["loaded", true, { ...cold, state: "ready" as const, llmInitialized: true, loadedLmModel: LARGE }, "Large (4B) is loaded now."],
     ["running, nothing loaded", true, cold, "The music engine is running. It loads its models for the first song."],
+    ["not up yet", true, { ...cold, loadedModel: null, booting: true }, "The music engine is still starting. It loads its models for the first song."],
     ["busy", true, { ...cold, loadedModel: null }, "The music engine is busy and did not say which model is loaded."],
     ["installed, not running", true, { ...cold, state: "offline" as const, loadedModel: null }, "The music engine is not running, so no model is loaded."],
     ["absent", false, { ...cold, state: "offline" as const, loadedModel: null }, "The music engine is not installed, so no model is loaded."],
     ["planner failed", true, { ...cold, state: "ready" as const }, "The music engine is running, but no planning model is loaded."],
   ])("%s", (_name, installed, health, text) => expect(describeInUse(installed, health)).toBe(text));
+});
+
+describe("what Wavesmith suggests", () => {
+  const advise = (memoryGb: number) => advisePlanning({ own: null, gpu: "apple", estimatedGb: appleUsableGb(memoryGb), memoryGb });
+  it("a model is not suggested until a song was finished with it", () => {
+    const own = parseEngineSelfReport(THIS_MAC);
+    const asked = advisePlanning({ own, gpu: "apple", estimatedGb: 24, memoryGb: 32 });
+    expect(asked).toMatchObject({ recommended: LARGE, suggested: STANDARD });
+    expect(asked.reason).toContain("Wavesmith has not finished a song with Large (4B) yet, so it suggests Standard (1.7B).");
+    const tried = PLANNING_MODELS.filter((m) => m.untried === null).map((m) => m.name);
+    for (const gb of [8, 16, 18, 24, 32, 36, 48, 64, 128]) {
+      const { suggested } = advise(gb);
+      if (suggested !== null) expect(tried).toContain(suggested);
+    }
+  });
+  it("16, 32 and 64 GB", () => {
+    expect([16, 32, 64].map((gb) => advise(gb).suggested)).toEqual([null, STANDARD, STANDARD]);
+    expect(advise(16).reason).toContain("Wavesmith has not finished a song with Small (0.6B) yet, so it suggests none itself.");
+    expect(advise(4)).toMatchObject({ noneSuggested: true, suggested: null });
+  });
 });
 
 describe("nvidia-smi (sample text only, never a real card)", () => {
@@ -206,35 +227,46 @@ describe("nvidia-smi (sample text only, never a real card)", () => {
 });
 
 describe("the writing model", () => {
-  it("grows with memory, never beyond the rule, and calls the rule a rule of thumb", () => {
-    const pick = (gb: number) => adviseWriter(gb, [STANDARD]).model.tag;
-    expect([24, 32, 36, 48, 128].map(pick)).toEqual([
+  const GB = 1024 ** 3;
+  it("fits beside the measured engine, never beyond the rule, and calls the rule a rule of thumb", () => {
+    const pick = (gb: number) => adviseWriter(gb, [STANDARD]);
+    expect([16, 24, 32, 36, 46].map((gb) => pick(gb).fits)).toEqual([false, false, false, false, false]);
+    expect([48, 50, 64, 128].map((gb) => pick(gb).model.tag)).toEqual([
       "dolphin3:8b",
       "gemma4:12b-it-qat",
-      "gemma4:26b-a4b-it-qat",
       "gemma4:31b",
       "gemma4:31b",
     ]);
-    for (const gb of [8, 16, 18, 24, 32, 36, 48, 64]) {
+    expect(pick(60).model.tag).toBe("gemma4:26b-a4b-it-qat");
+    for (const gb of [8, 16, 24, 32, 36, 48, 64, 128]) {
       for (const beside of [SMALL, STANDARD, LARGE]) {
         const advice = adviseWriter(gb, [beside]);
-        if (advice.fits) expect(advice.model.downloadBytes).toBeLessThanOrEqual(writerBudgetBytes(gb, beside));
-        expect(advice.reason).toContain("A rule of thumb from file sizes, not a measurement");
+        if (!advice.fits) {
+          // What was tried, not a reserve larger than the computer.
+          expect(advice.reason).toContain("An 8B model (Granite 3.3) wrote lyrics in 24 seconds on a Mac with 32 GB.");
+          expect(advice.reason).toContain("may be slow while a model writes");
+          expect(advice.reason).not.toContain("sets aside");
+          continue;
+        }
+        expect(advice.model.downloadBytes).toBeLessThanOrEqual(writerBudgetBytes(gb, beside));
+        expect(reservedBytes(beside)).toBeLessThan(gb * GB);
+        expect(advice.reason).toContain("A rule of thumb:");
+        expect(advice.reason).toContain("measured on one Mac");
       }
     }
   });
   it("keeps room for the largest planning model in use or suggested", () => {
-    expect([SMALL, STANDARD, LARGE].map((m) => Math.round(reservedBytes(m) / 1e8) / 10)).toEqual([13.3, 16.1, 21.7]);
-    expect(adviseWriter(36, [STANDARD, null]).model.tag).toBe("gemma4:26b-a4b-it-qat");
-    const both = adviseWriter(36, [STANDARD, LARGE]);
-    expect(both.model.tag).toBe("gemma4:12b-it-qat");
-    expect(both.reason).toContain("sets aside 21.7 GB");
-    expect(both.reason).toContain("of the planning model Large (4B) (8.4 GB)");
-    expect(adviseWriter(24, [LARGE]).fits).toBe(false);
+    expect([SMALL, STANDARD, LARGE].map((m) => Math.round((reservedBytes(m) / GB) * 10) / 10)).toEqual([41, 41, 46.2]);
+    expect(adviseWriter(66, [STANDARD, null]).model.tag).toBe("gemma4:31b");
+    const both = adviseWriter(66, [STANDARD, LARGE]);
+    expect(both.model.tag).toBe("gemma4:26b-a4b-it-qat");
+    expect(both.reason).toContain("sets aside 46.2 GB");
+    expect(both.reason).toContain("at its peak with Large (4B): 37 GB measured on one Mac with Standard (1.7B), and the rest estimated");
+    expect(adviseWriter(48, [LARGE]).fits).toBe(false);
   });
   it("on a small machine names the smallest and says it does not fit well", () => {
-    expect(adviseWriter(16, [STANDARD])).toMatchObject({ fits: false, model: { tag: WRITER_MODELS[0].tag } });
-    expect(adviseWriter(16, [STANDARD]).reason).toContain("None of these fits comfortably in 16 GB");
+    expect(adviseWriter(32, [STANDARD])).toMatchObject({ fits: false, model: { tag: WRITER_MODELS[0].tag } });
+    expect(adviseWriter(16, [STANDARD]).reason).toContain("16 GB is less than both need at once");
   });
 });
 

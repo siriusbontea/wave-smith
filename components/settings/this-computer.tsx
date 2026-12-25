@@ -22,6 +22,7 @@ import {
   howToGetStandard,
   howToRepairStandard,
   LARGER_WARNING,
+  MEMORY_FIGURES,
   planningLabel,
   type PlanningModelView,
   type SystemReport,
@@ -78,11 +79,17 @@ function Computer({ data, change, hosted }: { data: SystemReport; change: Change
         </Fact>
       </dl>
 
+      <p className="mt-2 text-xs text-muted-foreground" data-testid="memory-figures">
+        {MEMORY_FIGURES}
+      </p>
+
       <div className="mt-4 grid gap-1 text-sm" data-testid="planning-advice" data-source={engine.source}>
         <p className="font-medium">
           {engine.noneSuggested
             ? `No planning model is suggested. The lightest is ${planningLabel(engine.recommended)}.`
-            : `Suggested planning model: ${planningLabel(engine.recommended)}`}
+            : engine.suggested
+              ? `Suggested planning model: ${planningLabel(engine.suggested)}`
+              : `Wavesmith suggests no planning model here. The music engine suggests ${planningLabel(engine.recommended)}.`}
           {estimate ? (
             <span className="ml-2 rounded-full border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-xs">
               Estimate
@@ -184,7 +191,7 @@ function PlanningRow({ model, data, change }: { model: PlanningModelView; data: 
     <ModelRow
       testId={`planning-${model.name}`}
       label={model.label}
-      suggested={!data.engine.noneSuggested && data.engine.recommended === model.name}
+      suggested={data.engine.suggested === model.name}
       facts={`${formatGb(model.downloadBytes)} download, about ${model.memoryGb} GB of memory`}
       note={model.note}
       status={[status, model.untried, larger, downloadable && !running ? model.downloadRefusal : null, data.setupRunning && canDownload ? "Setup is running, so downloads have to wait." : null]}
@@ -277,7 +284,9 @@ export function WritingModel() {
       </div>
       <div className="grid gap-1 text-sm" data-testid="writer-advice">
         <p className="font-medium">
-          {writer.advice.fits ? "Suggested" : "Smallest"}: {writer.advice.model.label}
+          {writer.advice.fits
+            ? `Largest that fits by size: ${writer.advice.model.label}`
+            : `The smallest to download: ${writer.advice.model.label}`}
         </p>
         <p className="text-muted-foreground">{writer.advice.reason}</p>
       </div>
@@ -290,7 +299,7 @@ export function WritingModel() {
               key={model.tag}
               testId={`writer-${model.tag}`}
               label={model.label}
-              suggested={writer.advice.fits && writer.advice.model.tag === model.tag}
+              suggested={false}
               facts={`${formatGb(model.downloadBytes)} download`}
               note={null}
               status={[
@@ -327,8 +336,8 @@ export function WritingModel() {
         })}
       </ul>
       <p className="text-xs text-muted-foreground">
-        Ollama downloads these from its own library. Wavesmith was not tried with the Gemma models: only their sizes were
-        looked up.
+        Ollama downloads these from its own library. Wavesmith suggests none of the four: only their sizes were looked up,
+        and we did not try them.
       </p>
     </div>
   );

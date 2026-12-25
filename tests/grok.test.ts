@@ -78,13 +78,14 @@ describe("a reply built to stall the parser", () => {
     ["control characters", fill("", "\u0000\u202e")],
   ])("does not stall on %s", (_name, reply) => {
     expect(reply.length).toBeLessThanOrEqual(MAX_REPLY_CHARS);
-    const started = performance.now();
+    // The work of this process, not the clock: another busy program must not count.
+    const started = process.cpuUsage();
     try {
       parseGrokPlan(reply);
     } catch {
       // Whether it is a song does not matter here, only the time.
     }
-    expect(performance.now() - started).toBeLessThan(250);
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(250);
   });
 
   it("does not stall on a reply over the cap, and does not read it", () => {

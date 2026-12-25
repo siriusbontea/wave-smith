@@ -27,7 +27,8 @@ import { readGrokApiKey } from "@/lib/grok/secrets";
 import { friendlySubscriptionError, planWithGrokSubscription } from "@/lib/grok/subscription";
 import { getLyricsClient } from "@/lib/lyrics";
 import { keptOut } from "@/lib/lyrics/ask";
-import { AbandonedError, inWritingLine, stopIfAbandoned } from "@/lib/lyrics/line";
+import { isErrorNamed } from "@/lib/error-name";
+import { inWritingLine, stopIfAbandoned } from "@/lib/lyrics/line";
 import type { LyricsBrief } from "@/lib/lyrics/types";
 import { LYRIC_SERVICES } from "@/lib/providers/catalog";
 import { explainServiceError, planWithService } from "@/lib/providers/client";
@@ -64,7 +65,7 @@ export async function POST(req: Request) {
   try {
     return NextResponse.json(await inWritingLine(() => writeLyrics(brief, req.signal)));
   } catch (err) {
-    if (err instanceof AbandonedError) return NextResponse.json({ error: err.message }, { status: 499 });
+    if (isErrorNamed(err, "AbandonedError")) return NextResponse.json({ error: err.message }, { status: 499 });
     const message = err instanceof Error ? err.message : "Lyric generation failed";
     const status = /isn't running|isn't configured|no API key|Unrestricted/.test(message) ? 503 : 502;
     return NextResponse.json({ error: message }, { status });

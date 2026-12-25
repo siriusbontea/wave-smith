@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NODE_MIN } from "../cli/doctor.ts";
+import { waitFor } from "./wait";
 
 const root = process.cwd();
 
@@ -110,7 +111,7 @@ describe("install.sh: which folder, and demo mode", () => {
   it("refuses a relative folder in WAVESMITH_HOME with a plain message, and never hangs on one", () => {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws rel ")));
     const sh = (script: string, extra: Record<string, string>) =>
-      spawnSync("bash", ["-euc", `${helpers}\n${script}`], { cwd: home, encoding: "utf8", timeout: 5_000, env: env({ HOME: home, ...extra }) });
+      spawnSync("bash", ["-euc", `${helpers}\n${script}`], { cwd: home, encoding: "utf8", timeout: 20_000, env: env({ HOME: home, ...extra }) });
     try {
       for (const [value, whole] of [["Wave2", `${home}/Wave2`], ["~/Music/Wavesmith", `${home}/Music/Wavesmith`], ["~", home], [".", `${home}/.`]] as const) {
         const run = sh('choose_dest "" || exit 1; echo went on', { WAVESMITH_HOME: value });
@@ -321,6 +322,59 @@ describe("install.sh: a kept folder named in .env", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
+    // Ten shells, each of which starts Node. On a busy computer that took 7 seconds.
+  }, 30_000);
+});
+
+describe("no usage reports from Next.js", () => {
+  it("is switched off by the app's own settings, and by the installer and every script that starts it", async () => {
+    const before = process.env.NEXT_TELEMETRY_DISABLED;
+    try {
+      delete process.env.NEXT_TELEMETRY_DISABLED;
+      vi.resetModules();
+      await import("../next.config.ts");
+      expect(process.env.NEXT_TELEMETRY_DISABLED).toBe("1");
+    } finally {
+      if (before === undefined) delete process.env.NEXT_TELEMETRY_DISABLED;
+      else process.env.NEXT_TELEMETRY_DISABLED = before;
+    }
+    const sourced = spawnSync("bash", ["-c", 'source scripts/use-node.sh; printenv NEXT_TELEMETRY_DISABLED'], {
+      cwd: root,
+      encoding: "utf8",
+      env: { NODE_ENV: "test", PATH: process.env.PATH },
+    });
+    expect(sourced.stdout).toBe("1\n");
+    // The scripts that end up in "next": each one sources use-node.sh, or says it itself.
+    for (const file of ["wavesmith", "setup-ui.sh", "start.sh", "dev.sh", "setup.sh", "install.sh"]) {
+      const text = fs.readFileSync(path.join(root, "scripts", file), "utf8");
+      expect(text, file).toMatch(/^\s*(source "\$ROOT\/scripts\/use-node\.sh"|export NEXT_TELEMETRY_DISABLED=1)$/m);
+    }
+  });
+});
+
+describe("setup.sh: progress of a download", () => {
+  const source = fs.readFileSync(path.join(root, "scripts/setup.sh"), "utf8");
+  const block = source.slice(source.indexOf("# WAVESMITH_PROGRESS_BEGIN"), source.indexOf("# WAVESMITH_PROGRESS_END"));
+  const progress = (...numbers: number[]) =>
+    spawnSync("bash", ["-uc", `${block}\ndownload_progress "$@"`, "-", ...numbers.map(String)], { encoding: "utf8" }).stdout.trim();
+  const GB = 1_000_000_000;
+
+  it("counts only this download, and gives no time before enough has arrived", () => {
+    expect(progress(0, 0, 10 * GB, 0)).toBe("0 null");
+    expect(progress(0, 5 * GB, 10 * GB, 300)).toBe("50 300");
+    // The second model, with 10 GB of the first beside it. It said 67% and "2 hours 34 minutes" here.
+    expect(progress(10 * GB, 10 * GB + 9_000_000, 15 * GB, 30)).toBe("0 null");
+    expect(progress(10 * GB, 12 * GB, 15 * GB, 100)).toBe("40 150");
+    expect(progress(10 * GB, 16 * GB, 15 * GB, 100)).toBe("99 null");
+    // Bigger at the start than expected at the end: no division by zero.
+    expect(progress(16 * GB, 16 * GB, 15 * GB, 5)).toBe("0 null");
+  });
+
+  it("the page does not stay at the last download while the tools are installed", () => {
+    const afterDownloads = source.slice(source.indexOf("acestep-v15-base download failed"));
+    const said = afterDownloads.indexOf('write_progress "tools"');
+    expect(said).toBeGreaterThan(-1);
+    expect(said).toBeLessThan(afterDownloads.indexOf("uv venv"));
   });
 });
 
@@ -341,6 +395,26 @@ describe("setup state", () => {
     expect(spawnSync("bash", [script, file], { encoding: "utf8" }).status).toBe(0);
     expect(JSON.parse(fs.readFileSync(file, "utf8")).phase).toBe("failed");
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("records the setup page as what it becomes, not as the script that is starting it", () => {
+    const text = fs.readFileSync(path.join(root, "scripts/setup-ui.sh"), "utf8");
+    const functions = ["has_dev_server", "write_pid"].map((name) => text.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, "m"))?.[0]);
+    expect(functions.every(Boolean)).toBe(true);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-setup-ui-"));
+    try {
+      const program = `PIDFILE=${JSON.stringify(path.join(dir, "setup-ui.pid"))}
+process_started() { echo then; }
+process_command() { echo x >> ${JSON.stringify(path.join(dir, "asked"))}
+  if [[ "$(wc -l < ${JSON.stringify(path.join(dir, "asked"))})" -lt 4 ]]; then echo "bash scripts/setup-ui.sh start"; else echo "node /x/pnpm dev --port 3000"; fi; }
+${functions.join("\n")}
+write_pid $$
+`;
+      expect(spawnSync("bash", ["-c", program], { encoding: "utf8" }).status).toBe(0);
+      expect(fs.readFileSync(path.join(dir, "setup-ui.pid"), "utf8").split("\n").slice(1)).toEqual(["then", "node /x/pnpm dev --port 3000", ""]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("does not kill an unrelated setup-ui pid, and does not treat it as running", async () => {
@@ -371,7 +445,7 @@ describe("setup state", () => {
     expect(start.stdout).not.toMatch(/already running/);
     expect(start.stdout).toMatch(/Setup screen starting/);
     // The script returns once the server is launched, which can be before the stand-in writes its pid.
-    await vi.waitFor(() => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n/), { timeout: 5_000, interval: 25 });
+    await waitFor(() => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n/));
     const launched = fs.readFileSync(marker, "utf8").trim().split("\n").filter(Boolean);
     expect(launched).toHaveLength(1);
     const again = spawnSync("bash", [path.join(root, "scripts/setup-ui.sh"), "start"], {
@@ -420,7 +494,7 @@ describe("setup state", () => {
     };
     try {
       expect(setupUi("start", "America/New_York").status).toBe(0);
-      await vi.waitFor(() => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n/), { timeout: 5_000, interval: 25 });
+      await waitFor(() => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n/));
       const record = fs.readFileSync(pidFile, "utf8");
       pid = Number(record.split("\n")[0]);
       expect(setupUi("start", "Asia/Tokyo").stdout).toMatch(/already running/);
@@ -450,7 +524,7 @@ describe("setup state", () => {
 
       fs.writeFileSync(pidFile, record);
       expect(setupUi("stop", "Asia/Tokyo").status).toBe(0);
-      await vi.waitFor(() => expect(alive()).toBe(false), { timeout: 5_000, interval: 25 });
+      await waitFor(() => expect(alive()).toBe(false));
       expect(fs.existsSync(pidFile)).toBe(false);
     } finally {
       if (pid) {
@@ -462,5 +536,5 @@ describe("setup state", () => {
       }
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 20_000);
+  }, 60_000);
 });

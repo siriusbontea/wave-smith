@@ -18,6 +18,9 @@ import { mockTimings, parseAlignerPayload, type LyricTimings } from "@/lib/lyric
 export const ALIGNER_MISSING =
   "Timing lyrics needs a setup step that is not finished. Ask whoever set up Wavesmith.";
 
+export const WORDS_NOT_HEARD =
+  "Couldn't hear the words clearly enough to time them, so the times stay as they were. Check the Vocal language. If the song is not split into parts yet, do that first and try again: the tool then listens to the voice alone. A song may also not sing every line.";
+
 export function resolveAlignPython(): string | null {
   const candidates: string[] = [];
   if (env.ALIGN_PYTHON) candidates.push(env.ALIGN_PYTHON);
@@ -61,9 +64,7 @@ export async function alignLyrics(input: {
       throw new Error("The aligner returned something that was not JSON.");
     }
     const timings = parseAlignerPayload(parsed, input.durationS);
-    if (!timings) {
-      throw new Error("The aligner found no sung words in this audio. Section times stay estimated.");
-    }
+    if (!timings) throw new Error(WORDS_NOT_HEARD);
     return timings;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

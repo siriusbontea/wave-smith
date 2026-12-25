@@ -509,6 +509,13 @@ for (const [mode, width] of [
 }
 
 test("the play button can be used while the Saved toast is showing", async ({ page }) => {
+  // A toast lives for 4 seconds. On a busy computer that was over before the click, so here its
+  // timer never ends: the toast stays, and a toast that covers the button is always noticed.
+  await page.addInitScript(() => {
+    const real = window.setTimeout.bind(window);
+    window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      ms !== undefined && ms > 3000 && ms <= 4000 ? 0 : real(run, ms, ...rest)) as typeof window.setTimeout;
+  });
   const id = await madeUpSong(page, "Slow piano ballad, rain on the window, nobody home (take 12)");
   for (const [look, width] of [
     ["wavesmith", 390],
@@ -534,7 +541,7 @@ test("the play button can be used while the Saved toast is showing", async ({ pa
       })
       .toBe(true);
     // A click on something that covers the button fails here.
-    await player.getByRole("button", { name: "Play", exact: true }).click({ timeout: 1500 });
+    await player.getByRole("button", { name: "Play", exact: true }).click({ timeout: 5000 });
     await expect(player.getByRole("button", { name: "Pause" })).toBeVisible();
     await expect(toast).toBeVisible();
     const box = (await toast.boundingBox())!;

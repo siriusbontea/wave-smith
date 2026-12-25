@@ -158,7 +158,7 @@ export async function describeSystem(): Promise<SystemReport> {
       advice: adviseWriter(gpu.kind === "nvidia" ? gpu.usableGb : memoryGb, [
         loaded,
         next.model,
-        advice.noneSuggested ? null : advice.recommended,
+        advice.suggested,
       ]),
     },
     download: downloadView(),

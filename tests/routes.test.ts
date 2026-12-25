@@ -9,6 +9,7 @@ import { POST as generatePOST } from "@/app/api/generate/route";
 import { GET as jobsGET } from "@/app/api/jobs/route";
 import { GET as healthGET } from "@/app/api/health/route";
 import { db, schema } from "@/lib/db";
+import { PATIENCE_MS } from "./wait";
 
 function jsonRequest(body: unknown): Request {
   return new Request("http://localhost/api/generate", {
@@ -18,7 +19,7 @@ function jsonRequest(body: unknown): Request {
   });
 }
 
-async function waitForJobRow(jobId: string, timeoutMs = 5000) {
+async function waitForJobRow(jobId: string, timeoutMs = PATIENCE_MS) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId)).get();

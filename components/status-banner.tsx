@@ -1,7 +1,7 @@
 /**
  * components/status-banner.tsx — the first-run honesty banner (spec §9.1).
  * Three states from /api/health: offline → how to start, or how to install;
- * starting → make the first song, or it is on its way, or no answer; ready → hidden.
+ * starting → not up yet, or make the first song, or it is on its way, or no answer; ready → hidden.
  * With a hosted music engine there is nothing to start: only a missing key shows.
  * An unfinished setup is said here on Settings and the Guide, which it does not cover.
  */
@@ -10,7 +10,7 @@
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { Fragment } from "react";
-import { useBlockingSetup } from "@/components/setup-gate";
+import { useBlockingSetup, useSetupStatus } from "@/components/setup-gate";
 import { fetchHealth, fetchJobs } from "@/lib/client/api";
 
 /** This page still answers, so starting without stopping first would only say "already running" (cli/run.ts). */
@@ -34,6 +34,7 @@ export function StatusBanner() {
   });
   const state = data?.engine.state;
   const setup = useBlockingSetup();
+  const { isPending: setupUnknown } = useSetupStatus();
 
   if (isError) {
     return (
@@ -56,7 +57,8 @@ export function StatusBanner() {
     );
   }
 
-  if (isLoading || !data || state === "ready") return null;
+  // Until it is known whether setup is running, "restart Wavesmith" could be the wrong advice.
+  if (isLoading || !data || state === "ready" || setupUnknown) return null;
 
   if (data.musicEngine && data.musicEngine.id !== "local") {
     if (!data.musicEngine.problem) return null;
@@ -98,6 +100,16 @@ export function StatusBanner() {
             between those two commands, or choose a hosted music engine in Settings. Demo mode does not need it.
           </p>
         </details>
+      </div>
+    );
+  }
+
+  if (data.engine.booting) {
+    return (
+      <div role="status" className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm" data-testid="engine-booting">
+        <span className="font-medium">The music engine is starting.</span> The first time after an installation this can take
+        a few minutes. You can already press <strong className="font-medium">Forge</strong>: the song is made as soon as the
+        engine is up.
       </div>
     );
   }

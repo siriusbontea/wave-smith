@@ -6,6 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
+import { ShortDiskWarning } from "@/components/short-disk";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -249,19 +250,24 @@ export function SettingsView() {
         ) : onPhone ? (
           <p className="mt-3 text-sm text-muted-foreground">Test generation runs on your Mac.</p>
         ) : (
-          <Button
-            className="mt-4"
-            variant="outline"
-            data-testid="test-generation"
-            onClick={() => {
-              void held
-                .run("test", (key) => testForge.mutateAsync(key))
-                .catch((err) => reportActionError("Test forge failed", err));
-            }}
-            disabled={testForge.isPending || held.busy}
-          >
-            Run test generation
-          </Button>
+          <>
+            <div className="mt-4 empty:hidden">
+              <ShortDiskWarning need="song" button="Run test generation" />
+            </div>
+            <Button
+              className="mt-4"
+              variant="outline"
+              data-testid="test-generation"
+              onClick={() => {
+                void held
+                  .run("test", (key) => testForge.mutateAsync(key))
+                  .catch((err) => reportActionError("Test forge failed", err));
+              }}
+              disabled={testForge.isPending || held.busy}
+            >
+              Run test generation
+            </Button>
+          </>
         )}
         {onPhone ? null : <ThisComputer hosted={hosted?.name ?? null} />}
       </section>

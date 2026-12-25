@@ -125,7 +125,10 @@ export function noEngineModelsHere(): boolean {
   );
 }
 
-/** Bytes in a folder, including the downloader's own unfinished files. */
+/**
+ * Bytes that have arrived in a folder, including the downloader's own unfinished files. It writes the pieces of a
+ * file wherever they belong, so an unfinished file says its full length long before that much is there.
+ */
 export function folderBytes(folder: string): number {
   let total = 0;
   let seen = 0;
@@ -143,7 +146,8 @@ export function folderBytes(folder: string): number {
       if (entry.isDirectory()) open.push(full);
       else if (entry.isFile()) {
         try {
-          total += fs.lstatSync(/*turbopackIgnore: true*/ full).size;
+          const { size, blocks } = fs.lstatSync(/*turbopackIgnore: true*/ full);
+          total += Math.min(size, blocks * 512);
         } catch {
           // Renamed or removed while we looked.
         }

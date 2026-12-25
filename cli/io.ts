@@ -33,7 +33,8 @@ export interface CliIo {
   /** Exclusive start lock. False means another start holds it. */
   acquireStartLock(): boolean;
   releaseStartLock(): void;
-  waitUntilListening(port: number, budgetMs: number): Promise<boolean>;
+  /** The port is open, and the page answers. In the first second it still refuses everything. */
+  waitUntilAnswering(port: number, budgetMs: number): Promise<boolean>;
   listenAddresses(port: number): string[];
   /**
    * The temporary page of an installation (scripts/setup-ui.sh), which knows how to

@@ -43,6 +43,7 @@ import {
   type HostedEngineId,
   type MusicEngine,
 } from "@/lib/engine/hosted-catalog";
+import { isErrorNamed } from "@/lib/error-name";
 import {
   ENGINE_NOT_RUNNING,
   EngineOfflineError,
@@ -135,6 +136,20 @@ export interface EnqueueResult {
   merged: boolean;
 }
 
+const STOPPED_WHILE_WAITING = "Stopped while it waited, so nothing was made.";
+/** Two runs, stopped during Make it longer: that song's models loaded to the end, then the usual ones.
+ *  9.5 and 10.3 minutes on one Mac with 32 GB (docs/ENGINE_NOTES.md §9a). */
+const LEFTOVER_TIME =
+  "On a Mac with a slow disk that took about 10 minutes after Make it longer. To end it sooner, open Terminal on the computer and type wavesmith stop, then wavesmith start.";
+const STOPPED_WHILE_LOADING = `Stopped before the music began, so nothing was made. The music engine first loads its models to the end, and the next song waits for that. ${LEFTOVER_TIME}`;
+const LEFTOVER_LOAD = `Waiting. The music engine is still loading models for the song that was stopped. ${LEFTOVER_TIME} Then forge this song again.`;
+
+/** Measured 2026-12-24 (docs/ENGINE_NOTES.md §9a). */
+const LOADING_MODELS =
+  "Loading the engine's models. This happens for the first song after a start. On a Mac with 32 GB and a slow external disk it took 3 to 5 minutes...";
+const LOADING_BASE =
+  "Loading a second music model for the longer song. The usual one leaves memory only when the second is ready...";
+
 export interface QueueOptions {
   /** Use this one for every job (tests). Otherwise Settings decides. */
   engine?: EngineClient;
@@ -155,6 +170,10 @@ export class Queue {
   /** The hosted job that is running, once its task exists. */
   private hostedTask: { jobId: string; engine: EngineClient; taskId: string } | null = null;
   private stopAsked = new Set<string>();
+  /** The job on this computer that can still be called off: it waits, or models load for it. */
+  private callOff: { jobId: string; now: () => void } | null = null;
+  /** Models go on loading for a job that was stopped: the engine cannot give up a load. */
+  private leftoverLoad: Promise<void> | null = null;
 
   constructor(opts: QueueOptions = {}) {
     this.fixedEngine = opts.engine;
@@ -217,22 +236,71 @@ export class Queue {
   }
 
   /**
-   * Ends a forge with a hosted engine. Local jobs cannot be stopped: they cost
-   * nothing, and the local engine has no way to give up on a task.
+   * Ends a forge with a hosted engine at any time. Work on this computer ends only
+   * while it waits or while models load: the local engine has no request that gives
+   * up a song it has begun, and "local" says so.
    */
   stop(jobId: string): "stopping" | "missing" | "finished" | "local" {
     const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId)).get();
     if (!job) return "missing";
     if (job.status !== "queued" && job.status !== "running") return "finished";
+    if (!this.canStop(job)) return "local";
     const hosted = hostedEngineOfJob(job);
-    if (!hosted) return "local";
     if (job.status === "queued") {
-      this.fail(jobId, explainStop("stopped", "nothing", hosted));
+      this.fail(jobId, hosted ? explainStop("stopped", "nothing", hosted) : STOPPED_WHILE_WAITING);
+    } else if (!hosted) {
+      this.stopAsked.add(jobId);
+      this.callOff?.now();
     } else {
       this.stopAsked.add(jobId);
       if (this.hostedTask?.jobId === jobId) this.hostedTask.engine.stop?.(this.hostedTask.taskId);
     }
     return "stopping";
+  }
+
+  /** Whether Stop does something for this job now. */
+  canStop(job: { id: string; type: string; status: string; payload: string }): boolean {
+    if (job.status === "queued") return true;
+    return job.status === "running" && (hostedEngineOfJob(job) !== null || this.callOff?.jobId === job.id);
+  }
+
+  /** Waits for `work`, or for Stop. The work itself goes on. */
+  private async unlessStopped<T>(jobId: string, work: Promise<T>): Promise<T> {
+    work.catch(() => {}); // After a stop nobody listens to it any more.
+    const stopped = new Promise<never>((_, reject) => {
+      this.callOff = { jobId, now: () => reject(new Error(STOPPED_WHILE_WAITING)) };
+    });
+    try {
+      return await Promise.race([work, stopped]);
+    } finally {
+      this.callOff = null;
+    }
+  }
+
+  /** Waits for a load. After a stop it goes on, then `undo` runs, and the next job here waits for both. */
+  private async loadModels(jobId: string, load: Promise<void>, undo?: () => Promise<void>): Promise<void> {
+    try {
+      await this.unlessStopped(jobId, load);
+    } catch (err) {
+      if (this.stopAsked.has(jobId)) {
+        const rest: Promise<void> = load
+          .then(undo)
+          .catch((loadErr) => console.error("[queue] a load ended badly after its job was stopped:", loadErr))
+          .finally(() => {
+            this.leftoverLoad = null;
+          });
+        this.leftoverLoad = rest;
+        throw new Error(STOPPED_WHILE_LOADING);
+      }
+      throw err;
+    }
+  }
+
+  /** One heavy thing at a time, also after a stop. */
+  private async afterLeftoverLoad(jobId: string): Promise<void> {
+    if (!this.leftoverLoad) return;
+    this.stages.set(jobId, LEFTOVER_LOAD);
+    await this.unlessStopped(jobId, this.leftoverLoad);
   }
 
   enqueue(type: "generate", payload: GenerateJobPayload): string;
@@ -336,7 +404,10 @@ export class Queue {
     try {
       if (job.type === "generate") {
         await this.runGenerate(job.id, JSON.parse(job.payload) as GenerateJobPayload);
-      } else if (job.type === "stems") {
+        return;
+      }
+      await this.afterLeftoverLoad(job.id);
+      if (job.type === "stems") {
         await this.runStems(job.id, JSON.parse(job.payload) as StemsJobPayload);
       } else if (job.type === "midi") {
         await this.runMidi(job.id, JSON.parse(job.payload) as MidiJobPayload);
@@ -347,7 +418,7 @@ export class Queue {
       }
     } catch (err) {
       const message =
-        err instanceof EngineOfflineError
+        isErrorNamed(err, "EngineOfflineError")
           ? ENGINE_NOT_RUNNING
           : err instanceof Error
             ? err.message
@@ -374,7 +445,13 @@ export class Queue {
       payload.musicEngine = "local";
       db.update(schema.jobs).set({ payload: JSON.stringify(payload) }).where(eq(schema.jobs.id, jobId)).run();
     }
-    const health = await engine.health();
+    if (!hosted) await this.afterLeftoverLoad(jobId);
+    let health = hosted ? await engine.health() : await this.unlessStopped(jobId, engine.health());
+    // It ends: the engine comes up, its program ends, or its time is over (lib/engine/booting.ts).
+    while (health.booting) {
+      this.stages.set(jobId, "The music engine is still starting. Your song begins when it is up.");
+      health = await this.unlessStopped(jobId, sleep(this.pollMs).then(() => engine.health()));
+    }
     if (health.state === "offline") {
       throw health.problem ? new Error(health.problem) : new EngineOfflineError();
     }
@@ -391,17 +468,17 @@ export class Queue {
       if (!env.MOCK_ENGINE && !baseModelOnDisk()) {
         throw new Error(BASE_MODEL_MISSING);
       }
-      this.stages.set(jobId, "Loading the base model for Extend. Turbo is unloaded so both are not in memory.");
-      note = await loadNote();
-      await engine.useDitModel(BASE_DIT_MODEL);
+      this.stages.set(jobId, LOADING_BASE);
+      note = await this.unlessStopped(jobId, loadNote());
+      await this.loadModels(jobId, engine.useDitModel(BASE_DIT_MODEL), () => engine.useDitModel(TURBO_DIT_MODEL));
       restoreTurbo = true;
     } else if (!hosted && (!health.modelsInitialized || !health.llmInitialized)) {
       // Warm up when EITHER component is missing: skipping warmUp while only the
       // LM is unloaded would let the engine lazy-load the small 0.6B model
       // instead of the pinned 1.7B (the silent-downgrade trap, ENGINE_NOTES §2).
-      note = await loadNote();
-      this.stages.set(jobId, `Warming up the engine (first run takes a minute)... ${note ?? ""}`.trim());
-      await engine.warmUp();
+      note = await this.unlessStopped(jobId, loadNote());
+      this.stages.set(jobId, `${LOADING_MODELS} ${note ?? ""}`.trim());
+      await this.loadModels(jobId, engine.warmUp());
     }
 
     try {

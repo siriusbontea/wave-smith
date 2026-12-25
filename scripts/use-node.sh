@@ -2,6 +2,9 @@
 # scripts/install.sh has the same block, because it also runs before there is a copy to source
 # this from. A test keeps the two, and the check in cli/doctor.ts, the same.
 
+# No usage reports to the makers of Next.js, from anything the scripts start. See next.config.ts.
+export NEXT_TELEMETRY_DISABLED=1
+
 # WAVESMITH_NODE_BEGIN
 # What pnpm needs. The wavesmith command itself needs 22.6.
 WAVESMITH_NODE_MIN="22.13"

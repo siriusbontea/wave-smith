@@ -22,6 +22,7 @@ import { TIME_SIGNATURES } from "@/lib/music";
 import { MAX_REPLY_BYTES } from "@/lib/providers/read-limited";
 import { clearServiceKey, saveServiceKey } from "@/lib/providers/keys";
 import { setService } from "@/lib/providers/service";
+import { waitFor } from "./wait";
 
 const KEY = "sk-test-do-not-leak-2Vx9";
 const DESCRIBE = { task: "describe", idea: "a song about rain" };
@@ -221,7 +222,7 @@ describe("a request nobody waits for", () => {
     const lyrics = lyricsPOST(
       new Request("http://127.0.0.1:3000/api/lyrics", { method: "POST", body: JSON.stringify({ prompt: "rain" }) }),
     );
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const left = new AbortController();
     const waiting = ask(DESCRIBE, left.signal);
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -241,7 +242,7 @@ describe("a request nobody waits for", () => {
     );
     const left = new AbortController();
     const running = ask(DESCRIBE, left.signal);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     left.abort();
     expect((await running).status).toBe(499);
     expect(write).not.toHaveBeenCalled();
@@ -308,7 +309,8 @@ describe("reading an answer", () => {
       fill(piece),
       JSON.stringify({ description: fill(piece).slice(0, 14_000), titles: Array(400).fill(fill(piece).slice(0, 30)) }),
     ]);
-    const started = performance.now();
+    // The work of this process, not the clock: another busy program must not count.
+    const started = process.cpuUsage();
     for (const text of worst) {
       for (const read of [readDescription, readTitles]) {
         try {
@@ -318,7 +320,7 @@ describe("reading an answer", () => {
         }
       }
     }
-    expect(performance.now() - started).toBeLessThan(1500);
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500);
   });
 });
 

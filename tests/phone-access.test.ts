@@ -45,6 +45,7 @@ import {
   rotateInvite,
   setPhoneAccessEnabled,
 } from "@/lib/phone/store";
+import { waitFor } from "./wait";
 
 const servers: http.Server[] = [];
 
@@ -533,11 +534,11 @@ describe("phone gateway", () => {
 
     const phone = new AbortController();
     const left = post("/api/lyrics", phone.signal).catch((err: Error) => err.name);
-    await expect.poll(() => seen[0]?.body).toBe('{"prompt":"rain"}');
+    await waitFor(() => expect(seen[0]?.body).toBe('{"prompt":"rain"}'));
     expect(seen[0]!.hungUp).toBe(false);
     phone.abort();
     expect(await left).toBe("AbortError");
-    await expect.poll(() => seen[0]!.hungUp).toBe(true);
+    await waitFor(() => expect(seen[0]!.hungUp).toBe(true));
 
     const stayed = await post("/api/generate");
     expect(stayed.status).toBe(200);
@@ -782,13 +783,14 @@ setInterval(() => {}, 1000);
       expect(ips).toEqual([]);
       expect(planPhoneBind({ enabled: true, lan: false, tailscale: ips }).listen).toBe(false);
       expect(elapsed).toBeGreaterThanOrEqual(1_900);
-      expect(elapsed).toBeLessThan(4_500);
+      // The program never ends by itself, so any end shows that nobody waits for it.
+      expect(elapsed).toBeLessThan(20_000);
     } finally {
       process.env.PATH = previous;
       spawnSync("pkill", ["-KILL", "-f", bin]);
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 8_000);
+  }, 30_000);
 
   it("drops a cached address when the interface is gone, without calling the CLI", async () => {
     setPhoneAccessEnabled(true);
@@ -796,8 +798,12 @@ setInterval(() => {}, 1000);
     let interfaces = up;
     setInterfaceSourceForTests(() => interfaces);
     let mode: "up" | "hang" = "up";
+    let asked = 0;
     setTailscaleRunnerForTests(async () => {
-      if (mode === "hang") return new Promise<string>(() => {});
+      if (mode === "hang") {
+        asked += 1;
+        return new Promise<string>(() => {});
+      }
       return "100.64.1.2\n";
     });
     expect(await localTailscaleAddresses({ refresh: true })).toEqual(["100.64.1.2"]);
@@ -810,9 +816,8 @@ setInterval(() => {}, 1000);
 
     interfaces = [];
     mode = "hang";
-    const started = Date.now();
     await syncPhoneGateway();
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(asked).toBe(0);
     expect(phoneGatewayListening()).toBe(false);
     expect(phoneGatewayError()).toMatch(/Tailscale/);
   });
@@ -836,11 +841,7 @@ setInterval(() => {}, 1000);
     const applied: boolean[] = [];
     setPhoneSyncObserverForTests((plan) => applied.push(plan.listen));
     const first = syncPhoneGateway();
-    const deadline = Date.now() + 1_000;
-    while (waiting < 4 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect(waiting).toBe(4);
+    await waitFor(() => expect(waiting).toBe(4));
     const second = syncPhoneGateway({ refreshTailscale: true });
     release();
     await first;

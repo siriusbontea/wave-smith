@@ -16,14 +16,15 @@ import { readHostedChoice } from "./music-engine.ts";
 import { resolveConfiguredDir } from "./plans.ts";
 import { addressesOnPort, parseLsof, parseProcNet } from "./ports.ts";
 import { homeDir, repoRoot, stateDirectory } from "./paths.ts";
-import { supervise } from "./supervise.ts";
+import { supervise, waitFor } from "./supervise.ts";
 import { WEIGHT_FILES } from "./weights.ts";
 
 export function realIo(): CliIo {
   const root = repoRoot(import.meta.url, process.env);
   const home = homeDir();
   const stateDir = stateDirectory({ env: process.env, home, platform: process.platform });
-  fs.mkdirSync(stateDir, { recursive: true });
+  // Made when something is about to be written: looking at the state leaves nothing behind.
+  const makeStateDir = () => fs.mkdirSync(stateDir, { recursive: true });
   const logPath = path.join(stateDir, "wavesmith.log");
   const setupUi = (action: "status" | "stop") =>
     spawnSync("bash", [path.join(root, "scripts", "setup-ui.sh"), action], {
@@ -90,6 +91,7 @@ export function realIo(): CliIo {
     acquireStartLock() {
       const self = readProcessIdentity(process.pid);
       if (!self?.startedAt) return false;
+      makeStateDir();
       return takeStartLock({
         dir: lockDir(stateDir),
         ownerPid: process.pid,
@@ -100,11 +102,13 @@ export function realIo(): CliIo {
     releaseStartLock() {
       releaseLock(lockDir(stateDir));
     },
-    async waitUntilListening(port, budgetMs) {
+    async waitUntilAnswering(port, budgetMs) {
       const deadline = Date.now() + budgetMs;
       while (Date.now() < deadline) {
         const addresses = listenAddresses(port);
-        if (addresses.includes("127.0.0.1") || addresses.includes("::1")) return true;
+        if (addresses.includes("127.0.0.1") || addresses.includes("::1")) {
+          return waitFor(`http://127.0.0.1:${port}/api/health`, deadline - Date.now());
+        }
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
       return false;
@@ -159,10 +163,13 @@ export function realIo(): CliIo {
       return fs.existsSync(path.join(root, ".next", "BUILD_ID"));
     },
     exec(command, args) {
-      const result = spawnSync(command, args, { cwd: root, stdio: "inherit", env: process.env });
+      // Without a login item, which is usual, launchctl answers "Boot-out failed … try as root". Nobody should do that.
+      const quiet = command === "launchctl" && (args[0] === "bootout" || args[0] === "print");
+      const result = spawnSync(command, args, { cwd: root, stdio: quiet ? "ignore" : "inherit", env: process.env });
       return { code: result.status ?? 1 };
     },
     spawnSupervisor(extra) {
+      makeStateDir();
       const logFd = fs.openSync(logPath, "a");
       const child = spawn(process.execPath, ["--experimental-strip-types", mainPath, "__supervise"], {
         cwd: root,

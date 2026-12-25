@@ -79,10 +79,11 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 ### Hardware (recommended)
 
 - **Apple Silicon Mac** (M1/M2/M3 class)
-- **32 GB RAM** — engine weights (~10 GB on disk) plus runtime memory; 16 GB may work but is tight if you also run a large lyrics model concurrently
+- **32 GB RAM.** With its models loaded the music engine takes 23 GB, and 36 to 37 GB for some seconds while it turns a song into sound (measured on one Mac). macOS moves what does not fit to the startup disk. Nobody has tried 16 GB: the loaded engine alone is larger than that
+- **40 to 45 GB free on the startup disk while you make songs**, wherever Wavesmith is installed. On a 32 GB Mac with other programs open, one 30-second song took free space from 43 to 13 GB. Another had gone from 39 to 10 GB when we stopped it, before it was finished. Most of it came back within a minute of `wavesmith stop`. On a Mac with less than 37 GB of memory Wavesmith warns you, and you can go on anyway: before the first song after a start when less than 40 GB are free, before later songs, with the models loaded, only when less than 20 GB are free, and beside **Make it longer** below 45 GB. On Linux it cannot tell, because swap has a fixed size there, so it says nothing
 - **~25 GB free disk** after clone:
-  - ~10 GB model weights (one-time download)
-  - ~1.2 GB Python venv (engine)
+  - ~15 GB model weights (one-time download: 10 GB to make songs, 4.8 GB to make them longer)
+  - ~1.4 GB Python venv (engine)
   - ~1 GB Node dependencies
   - Generated audio grows under `./data/`
 
@@ -112,7 +113,7 @@ Optional **Generate Lyrics**, **Improve description** (Create) and **Suggest tit
 
 | Path | Size (approx.) | What it is |
 |------|----------------|------------|
-| `engine/ACE-Step-1.5/` | ~1.2 GB venv + ~10 GB weights | Pinned ACE-Step clone + models |
+| `engine/ACE-Step-1.5/` | ~1.4 GB venv + ~15 GB weights | Pinned ACE-Step clone + models |
 | `data/` | grows with use | SQLite DB + generated WAV/MP3/stems |
 | `node_modules/` | ~hundreds of MB | App dependencies |
 | `.env` | tiny | Your local config (never commit) |
@@ -253,7 +254,8 @@ Optional **Generate Lyrics** (Ollama) honors a `language` field on `/api/lyrics`
 
 **Measured on M2 Max / 32 GB / macOS** (see `docs/ENGINE_NOTES.md`):
 
-- ~22 s per 30 s song when forging 2 variations (batch)
+- ~22 s per 30 s song when forging 2 variations (batch). That is the engine's own time for each take. The wait for both was about 73 s (June 2026)
+- On 2026-12-24, with other programs open, the wait for two 30 s takes was 86 and 92 s when the Mac was quieter, and 98 to 204 s when it was short of memory. The first song after a start also loads the models, which took 3 to 5 minutes from a slow external disk
 - Stem separation (Demucs, CPU): a few minutes per song
 - MIDI transcription (Basic Pitch, CPU): ~10s for short clips; scales with song length
 
@@ -269,12 +271,13 @@ It also suggests a **planning model**. That is the part of the music engine that
 |---|---|---|---|
 | Small (0.6B) | 1.4 GB | about 3 GB | The fastest |
 | Standard (1.7B) | 3.8 GB | about 8 GB | Comes with setup |
-| Large (4B) | 8.4 GB | about 12 GB | Knows the most, and is the slowest |
+| Large (4B) | 8.4 GB | about 12 GB | Knows the most, and is the slowest. No song finished with it yet, see below |
 
 - **Download** gets Small or Large and shows progress. You can cancel. What has arrived stays on the disk, and **Remove files** deletes it; both ask first. A download is refused when the disk has too little room, while setup is running, and when the engine says the computer has too little memory for the model.
 - **Use** selects any model that is on the computer. If it is larger than the engine suggests, Settings warns you but does not stop you. It takes over the next time the engine loads its models: after you stop and start Wavesmith, or when you make a song longer.
 - If the files of the selected model are damaged, another one is used, and Settings and the song's job say so. If Standard is missing altogether, no song is started: the engine would download several GB without showing it. Settings and the job show the line to type in Terminal. It runs the installer again (`scripts/install.sh`), which downloads what is missing and updates a copy without local changes. Stop Wavesmith first, with `wavesmith stop`.
 - Sizes come from the installed files and from Hugging Face, the memory figures from the engine's source. Whether a model was tried with Wavesmith is said next to it in Settings.
+- The figures are for the planning model alone. The whole engine with Standard takes 23 GB at rest and 36 to 37 GB at its peak, measured on one Mac. With Large, on a 32 GB Mac with other programs open, the models loaded, but the song was stopped while its sound was being written, because the startup disk was running out of room for memory. The engine still suggests Large for such a Mac. Wavesmith suggests only a model it has finished a song with, and that is Standard.
 - Demo mode only shows the chip and the memory, with an estimate.
 
 Where the numbers come from: [`docs/ENGINE_NOTES.md`](docs/ENGINE_NOTES.md), section 2a.
@@ -291,7 +294,7 @@ ollama serve          # or launch the Ollama app
 ollama pull dolphin3:8b   # ~5 GB; or use a model you already have
 ```
 
-If Ollama is running, **Settings → Lyrics LLM** lists its models, suggests one by memory (a rule of thumb that leaves room for the music engine and its planning model), and can download it. What you choose there is used first. Without a choice, `.env` decides:
+If Ollama is running, **Settings → Lyrics LLM** lists its models, and offers four to download. On a computer with much memory it says which is the largest that fits beside the music engine by its size (a rule of thumb, from the engine's memory measured on one Mac). We did not try the four, so it suggests none. What we tried: Granite 3.3 (8B) wrote lyrics in 24 seconds on a Mac with 32 GB, with the music engine running but its models not loaded yet. The computer may be slow while a model writes. What you choose there is used first. Without a choice, `.env` decides:
 
 ```bash
 LYRICS_MODEL=dolphin3:8b
@@ -346,8 +349,8 @@ Songs are made on this computer. If you already pay for **ElevenLabs Music** or 
 Open a song from the library.
 
 - **Regenerate a section** — rewrites that time range with the lyrics in the editor and keeps the audio outside it. This is ACE-Step turbo `repaint` (`chunk_mask_mode=explicit`). A new song is saved; the original remains.
-- **Extend** — continues the song with the base model’s `complete` task. Pick +15s or +30s and optional new section lyrics. Turbo is unloaded for that job (one model in memory), then loaded again. The first Extend after setup is slower: base uses 50 steps and classifier-free guidance.
-- **Time the lyrics** — places each sung line and word on the timeline so Regenerate cuts there. It uses a local Whisper aligner (`stable-ts`) on the vocal stem when you have one, otherwise the full mix. If the aligner is not installed, or the timings no longer match the text, cuts fall back to lyric-tag estimates.
+- **Extend** — continues the song with the base model’s `complete` task. Pick +15s or +30s and optional new section lyrics. Turbo leaves memory once base is loaded, and is loaded again afterwards. Extend is slower than a new song: base has to load first, and uses 50 steps and classifier-free guidance. On a 32 GB Mac with a slow external disk, 15 more seconds took 7 minutes right after a start, and 25 GB of the startup disk for a while. Another try began with 41 GB free and was stopped because the disk was filling up.
+- **Time the lyrics** — places each sung line and word on the timeline so Regenerate cuts there. It uses a local Whisper aligner (`stable-ts`) on the vocal stem when you have one, otherwise the full mix. If the aligner is not installed, or the timings no longer match the text, cuts fall back to lyric-tag estimates. Lines it heard keep their times. Lines it did not hear get a guess between the lines around them, and are marked **estimated**. When it hears fewer than half of the lines, the job says so and the times stay as they were.
 
 The installer downloads `acestep-v15-base` (~4.7 GB, next to turbo) and creates `.venv-align`. If the base weights are missing, Extend explains how to finish setup and does not start the job. New songs still use turbo.
 
@@ -413,9 +416,17 @@ The app is not running, or the browser is on the wrong port. Run `wavesmith star
 
 Run `wavesmith stop`, then `wavesmith start`. `wavesmith logs` shows what they printed.
 
+### Banner says "The music engine is starting"
+
+Nothing is wrong. The engine opens its port only after its own packages are loaded. On a slow external disk, later starts took 8 to 59 seconds. The first one after an installation can take longer. You can already press **Forge**: the song waits for the engine.
+
 ### Banner says "The music engine loads its models when you make the first song"
 
-This is normal after a start, and waiting does not clear it. Press **Forge**: the models load then, about 45 seconds once they are on disk. Until they are loaded, Settings shows **Starting** and **Enhance** is off.
+This is normal after a start, and waiting does not clear it. Press **Forge**: the models load then, about 45 seconds once they are on disk. Until they are loaded, Settings shows **Starting** and **Enhance** is off. From a slow external disk, with other programs open, loading took 3 to 5 minutes. While the models load, **Stop** ends the song. Once the engine has begun the song, it cannot be stopped. After a stop the engine goes on loading, and the next song waits for that: about 10 minutes after a stopped **Make it longer**, on a Mac with a slow disk. `wavesmith stop`, then `wavesmith start` ends it sooner.
+
+### The Mac gets slow, or the disk fills up, while a song is made
+
+The music engine needs more than a 32 GB Mac's memory for a moment in each song, so macOS writes the rest to the startup disk. The first song after a start and **Make it longer** need the most. Close large programs first and have 40 GB free there before the first song, and 45 GB before **Make it longer**. `wavesmith stop` gives the memory and the disk space back. Leave the planning model on **Standard**: with **Large** a 32 GB Mac with other programs open did not finish a song.
 
 ### Banner says "The music engine is busy or not answering"
 

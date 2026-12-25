@@ -3,13 +3,14 @@
  * flow, failure paths, restart recovery, and the pure helpers.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db, schema } from "@/lib/db";
 import { MockEngineClient } from "@/lib/engine/mock";
-import type { EngineHealth } from "@/lib/engine/types";
+import { ENGINE_NOT_RUNNING, type EngineHealth } from "@/lib/engine/types";
 import {
   Queue,
   artSeedFor,
@@ -21,6 +22,18 @@ import {
 import { DEMO_EDIT_NOTE } from "@/lib/songs/extend-check";
 import { DEMO_CLIP_DURATION_S } from "@/lib/engine/mock";
 import { env } from "@/lib/env";
+import { mockTimings } from "@/lib/lyrics/timings";
+import heard from "./fixtures/aligner-answers.json";
+import { PATIENCE_MS, waitFor } from "./wait";
+
+/** Stands in for the Python that runs scripts/align_lyrics.py, and prints this answer. */
+function fakeAligner(answer: unknown): { python: string; cleanup: () => void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-fake-aligner-"));
+  fs.writeFileSync(path.join(dir, "answer.json"), JSON.stringify(answer));
+  const python = path.join(dir, "python");
+  fs.writeFileSync(python, `#!/bin/sh\ncat "${dir}/answer.json"\n`, { mode: 0o755 });
+  return { python, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
 
 function insertParentSong(): { id: string; abs: string } {
   const id = crypto.randomUUID();
@@ -56,7 +69,7 @@ function payload(overrides: Partial<GenerateJobPayload> = {}): GenerateJobPayloa
   };
 }
 
-async function waitForJob(jobId: string, timeoutMs = 5000) {
+async function waitForJob(jobId: string, timeoutMs = PATIENCE_MS) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const job = db.select().from(schema.jobs).where(eq(schema.jobs.id, jobId)).get();
@@ -76,7 +89,7 @@ describe("Queue (mock engine)", () => {
     db.delete(schema.jobs).run();
     fs.rmSync(env.audioDir, { recursive: true, force: true });
     engine = new MockEngineClient();
-    queue = new Queue({ engine, pollMs: 5, timeoutMs: 5000 });
+    queue = new Queue({ engine, pollMs: 5, timeoutMs: PATIENCE_MS });
   });
 
   it("runs a generate job end-to-end: songs rows + audio files + grouping", async () => {
@@ -211,7 +224,7 @@ describe("Queue (mock engine)", () => {
       }
     }
     const cold = new ColdEngine();
-    const q = new Queue({ engine: cold, pollMs: 5, timeoutMs: 5000 });
+    const q = new Queue({ engine: cold, pollMs: 5, timeoutMs: PATIENCE_MS });
     const job = await waitForJob(q.enqueue("generate", payload({ variations: 1 })));
     expect(job.status).toBe("succeeded");
     expect(cold.warm).toBe(true);
@@ -234,7 +247,7 @@ describe("Queue (mock engine)", () => {
       }
     }
     const lmCold = new LmColdEngine();
-    const q = new Queue({ engine: lmCold, pollMs: 5, timeoutMs: 5000 });
+    const q = new Queue({ engine: lmCold, pollMs: 5, timeoutMs: PATIENCE_MS });
     await waitForJob(q.enqueue("generate", payload({ variations: 1 })));
     expect(lmCold.warmUpCalled).toBe(true);
   });
@@ -251,10 +264,154 @@ describe("Queue (mock engine)", () => {
         };
       }
     }
-    const q = new Queue({ engine: new OfflineEngine(), pollMs: 5, timeoutMs: 5000 });
+    const q = new Queue({ engine: new OfflineEngine(), pollMs: 5, timeoutMs: PATIENCE_MS });
     const job = await waitForJob(q.enqueue("generate", payload()));
     expect(job.status).toBe("failed");
     expect(job.error).toBe("The music engine is not running. On the computer, type wavesmith stop, then wavesmith start.");
+  });
+
+  it("a song forged while the engine is still starting waits for it", async () => {
+    class BootingEngine extends MockEngineClient {
+      left = 3;
+      warmedUp = false;
+      /** What it is when its program is up, or has ended. */
+      constructor(private readonly then: "starting" | "offline") {
+        super();
+      }
+      override async health(): Promise<EngineHealth> {
+        const booting = this.left-- > 0;
+        return {
+          state: booting ? "starting" : this.then,
+          ...(booting ? { booting } : {}),
+          modelsInitialized: false,
+          llmInitialized: false,
+          loadedModel: null,
+          loadedLmModel: null,
+        };
+      }
+      override async warmUp(): Promise<void> {
+        expect(this.left).toBeLessThan(0);
+        this.warmedUp = true;
+      }
+    }
+    const comesUp = new BootingEngine("starting");
+    const q = new Queue({ engine: comesUp, pollMs: 5, timeoutMs: PATIENCE_MS });
+    expect((await waitForJob(q.enqueue("generate", payload({ variations: 1 })))).status).toBe("succeeded");
+    expect(comesUp.warmedUp).toBe(true);
+
+    const ends = new Queue({ engine: new BootingEngine("offline"), pollMs: 5, timeoutMs: PATIENCE_MS });
+    const job = await waitForJob(ends.enqueue("generate", payload({ variations: 1 })));
+    expect(job.status).toBe("failed");
+    expect(job.error).toContain("The music engine is not running.");
+  });
+
+  /** The queue must know the error by its name: in the built app another copy of the class threw it. */
+  class EngineOfflineError extends Error {
+    override name = "EngineOfflineError";
+  }
+  const cold: EngineHealth = { state: "starting", modelsInitialized: false, llmInitialized: false, loadedModel: null, loadedLmModel: null };
+
+  /** Its models load until the test says so. */
+  class LoadingEngine extends MockEngineClient {
+    loads: string[] = [];
+    songs = 0;
+    finish: Array<() => void> = [];
+    private load(what: string): Promise<void> {
+      this.loads.push(what);
+      return new Promise((resolve) => this.finish.push(resolve));
+    }
+    override async health(): Promise<EngineHealth> {
+      return this.songs > 0 || this.loads.length > 1 ? super.health() : cold;
+    }
+    override warmUp(): Promise<void> {
+      return this.load("turbo");
+    }
+    override useDitModel(model: string): Promise<void> {
+      return this.load(model);
+    }
+    override generate(...args: Parameters<MockEngineClient["generate"]>) {
+      this.songs += 1;
+      return super.generate(...args);
+    }
+  }
+  const row = (id: string) => db.select().from(schema.jobs).where(eq(schema.jobs.id, id)).get()!;
+
+  it("says the engine is not running when the engine dies while loading", async () => {
+    class DyingEngine extends MockEngineClient {
+      override health = async () => cold;
+      override async warmUp(): Promise<void> {
+        throw new EngineOfflineError("Engine unreachable on /v1/init");
+      }
+    }
+    const q = new Queue({ engine: new DyingEngine(), pollMs: 5, timeoutMs: PATIENCE_MS });
+    expect((await waitForJob(q.enqueue("generate", payload()))).error).toBe(ENGINE_NOT_RUNNING);
+  });
+
+  it("a local job can be stopped while it waits in the queue, and is never begun", async () => {
+    const slow = new LoadingEngine();
+    const q = new Queue({ engine: slow, pollMs: 5, timeoutMs: PATIENCE_MS });
+    const first = q.enqueue("generate", payload());
+    const second = q.enqueue("generate", payload());
+    await waitFor(() => expect(slow.loads).toHaveLength(1));
+    expect(q.canStop(row(second))).toBe(true);
+    expect(q.stop(second)).toBe("stopping");
+    expect(row(second)).toMatchObject({ status: "failed", error: "Stopped while it waited, so nothing was made." });
+    slow.finish[0]!();
+    expect((await waitForJob(first)).status).toBe("succeeded");
+    expect(slow.songs).toBe(1);
+  });
+
+  it("a local job can be stopped while it waits for the models, and the next one waits for that load", async () => {
+    const slow = new LoadingEngine();
+    const q = new Queue({ engine: slow, pollMs: 5, timeoutMs: PATIENCE_MS });
+    const stopped = q.enqueue("generate", payload());
+    await waitFor(() => expect(slow.loads).toHaveLength(1));
+    expect(q.stop(stopped)).toBe("stopping");
+    const job = await waitForJob(stopped);
+    expect(job.error).toContain("Stopped before the music began, so nothing was made.");
+    expect(job.error).toContain("about 10 minutes after Make it longer. To end it sooner, open Terminal on the computer and type wavesmith stop, then wavesmith start.");
+    const next = q.enqueue("generate", payload({ variations: 1 }));
+    await waitFor(() => expect(q.stages.get(next)).toContain("still loading models for the song that was stopped"));
+    expect(slow.loads).toHaveLength(1);
+    slow.finish[0]!();
+    // The stand-in is still cold for the second song, and loads once more.
+    await waitFor(() => expect(slow.loads).toHaveLength(2));
+    slow.finish[1]!();
+    expect((await waitForJob(next)).status).toBe("succeeded");
+    expect(slow.songs).toBe(1);
+  });
+
+  it("making a song longer, stopped while it waits for the base model, brings turbo back", async () => {
+    const slow = new LoadingEngine();
+    const q = new Queue({ engine: slow, pollMs: 5, timeoutMs: PATIENCE_MS });
+    const { id, abs } = insertParentSong();
+    const longer = q.enqueue(
+      "generate",
+      payload({
+        edit: { kind: "extend", parentSongId: id, srcAudioPath: abs, repaintingStart: 30, repaintingEnd: 45, targetDurationS: 45 },
+      }),
+    );
+    await waitFor(() => expect(slow.loads).toEqual(["acestep-v15-base"]));
+    q.stop(longer);
+    expect((await waitForJob(longer)).status).toBe("failed");
+    slow.finish[0]!();
+    await waitFor(() => expect(slow.loads).toEqual(["acestep-v15-base", "acestep-v15-turbo"]));
+    slow.finish[1]!();
+    expect(slow.songs).toBe(0);
+  });
+
+  it("a song the engine on this computer has begun cannot be stopped", async () => {
+    class Busy extends MockEngineClient {
+      override async getTask() {
+        return { state: "running" as const, progress: 0.5, stage: null, takes: [], error: null };
+      }
+    }
+    const q = new Queue({ engine: new Busy(), pollMs: 5, timeoutMs: 100 });
+    const id = q.enqueue("generate", payload());
+    await waitFor(() => expect(row(id).progress).toBe(0.5));
+    expect(q.canStop(row(id))).toBe(false);
+    expect(q.stop(id)).toBe("local");
+    await waitForJob(id);
   });
 
   it("fails an expired/unknown task via the poll timeout (ENGINE_NOTES §3 safety net)", async () => {
@@ -280,7 +437,7 @@ describe("Queue (mock engine)", () => {
       }
     }
     const flaky = new FlakyDownloadEngine();
-    const q = new Queue({ engine: flaky, pollMs: 5, timeoutMs: 5000 });
+    const q = new Queue({ engine: flaky, pollMs: 5, timeoutMs: PATIENCE_MS });
     const job = await waitForJob(q.enqueue("generate", payload({ variations: 2 })));
     expect(job.status).toBe("failed");
     expect(job.error).toContain("stream reset");
@@ -556,6 +713,29 @@ describe("Queue (mock engine)", () => {
     const timings = JSON.parse(row.lyricTimings ?? "{}") as { source: string; lines: unknown[] };
     expect(timings.source).toBe("mock");
     expect(timings.lines.length).toBe(2);
+  });
+});
+
+describe("timing that did not hear the words", () => {
+  it("lines with no length fail the job, and the times from before stay", async () => {
+    const parent = insertParentSong();
+    const before = JSON.stringify(mockTimings("Neon\nDrive", 30));
+    db.update(schema.songs).set({ lyricTimings: before, lrc: "[00:00.00]Neon" }).where(eq(schema.songs.id, parent.id)).run();
+    const { python, cleanup } = fakeAligner(heard.song);
+    env.MOCK_ENGINE = false;
+    env.ALIGN_PYTHON = python;
+    try {
+      const q = new Queue({ engine: new MockEngineClient(), pollMs: 5 });
+      const job = await waitForJob(q.enqueue("align", { songId: parent.id, vocalLanguage: "en" }));
+      expect(job.status).toBe("failed");
+      expect(job.error).toMatch(/^Couldn't hear the words clearly enough to time them, so the times stay as they were\./);
+      const row = db.select().from(schema.songs).where(eq(schema.songs.id, parent.id)).get()!;
+      expect(row).toMatchObject({ lyricTimings: before, lrc: "[00:00.00]Neon" });
+    } finally {
+      env.MOCK_ENGINE = true;
+      env.ALIGN_PYTHON = undefined;
+      cleanup();
+    }
   });
 });
 

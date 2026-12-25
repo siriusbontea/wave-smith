@@ -149,14 +149,14 @@ test("pictures enlarge in the page at 390 px, and close by button and by Escape"
 });
 
 /** The engine on this computer is up, with no model ready. A null name means it gave no answer in time. */
-async function engineStarting(page: Page, loadedModel: string | null, jobs: Record<string, unknown>[] = []) {
+async function engineStarting(page: Page, loadedModel: string | null, jobs: Record<string, unknown>[] = [], booting = false) {
   const health = (await (await page.request.get("/api/health")).json()) as { engine: Record<string, unknown> };
   await page.route("**/api/health", (route) =>
     route.fulfill({
       json: {
         ...health,
         mockEngine: false,
-        engine: { ...health.engine, state: "starting", modelsInitialized: false, llmInitialized: false, loadedModel, loadedLmModel: null },
+        engine: { ...health.engine, state: "starting", modelsInitialized: false, llmInitialized: false, loadedModel, loadedLmModel: null, booting },
       },
     }),
   );
@@ -210,6 +210,20 @@ test("while a song is on its way, the banner does not ask for another", async ({
   jobs[0] = job("failed");
   await expect(page.getByTestId("engine-starting")).toContainText("If Forge fails, restart Wavesmith");
   await expect(page.getByTestId("engine-loading")).toHaveCount(0);
+});
+
+test("an engine that is not up yet is not called stopped, and Forge can be pressed", async ({ page }) => {
+  await dismissTourIfPresent(page);
+  await engineStarting(page, null, [], true);
+  await page.goto("/");
+  const banner = page.getByTestId("engine-booting");
+  await expect(banner).toContainText("The music engine is starting.");
+  await expect(banner).toContainText("You can already press Forge");
+  await expect(banner).not.toContainText(/restart|wavesmith stop/);
+  await expect(page.getByTestId("engine-silent")).toHaveCount(0);
+  await page.getByTestId("prompt-input").fill("first song");
+  await expect(page.getByTestId("forge")).toBeEnabled();
+  await page.getByTestId("start-over").click();
 });
 
 test("an engine that is not answering is not called normal", async ({ page }) => {

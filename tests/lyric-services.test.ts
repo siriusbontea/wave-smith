@@ -24,6 +24,7 @@ import { MAX_REPLY_BYTES } from "@/lib/providers/read-limited";
 import { clearServiceKey, saveServiceKey, serviceKeyPath } from "@/lib/providers/keys";
 import { getCustomAddress, setCustomAddress, setService, setServiceModel } from "@/lib/providers/service";
 import { deleteSetting, listSettings } from "@/lib/settings/queries";
+import { waitFor } from "./wait";
 
 const KEY = "sk-test-do-not-leak-7Q4z";
 const SONG = JSON.stringify({ lyrics: "[verse]\nRain\n[chorus]\nStay", bpm: 90, keyScale: "A minor" });
@@ -363,7 +364,7 @@ describe("a request nobody waits for", () => {
     const first = ask(new AbortController().signal);
     const gone = new AbortController();
     const second = ask(gone.signal);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     gone.abort();
     finishFirst(answer(SONG));
     expect((await first).status).toBe(200);
@@ -377,7 +378,7 @@ describe("a request nobody waits for", () => {
     const local = vi.spyOn(getLyricsClient(), "generateLyrics");
     const gone = new AbortController();
     const pending = ask(gone.signal);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     gone.abort();
     expect((await pending).status).toBe(499);
     expect(fetchMock.mock.calls[0]![1]!.signal!.aborted).toBe(true);

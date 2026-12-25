@@ -5,11 +5,14 @@
  * 1. The planning model of the music engine. The engine's own check decides
  *    (lib/setup/hardware.ts runs it). Until there is an engine, a copy of its
  *    table gives an estimate: acestep/gpu_config.py at the pinned v0.1.8.
+ *    Wavesmith repeats that suggestion only for a model it has finished a song with.
  * 2. The optional writing model in Ollama. Which one fits is our own rule of
- *    thumb, not a published figure: see writerBudgetBytes().
+ *    thumb, from the engine's memory measured on one Mac: see reservedBytes().
  *
  * Sizes and their sources: docs/ENGINE_NOTES.md §2a, docs/DECISIONS.md.
  */
+// A relative path: scripts/guide-shots.mjs runs this file in plain Node, which does not know "@/".
+import { ENGINE_PEAK_GB, ENGINE_REST_GB, GB, TESTED_MAC_GB } from "./room-limits.ts";
 
 // ── 1. Planning model ───────────────────────────────────────────────────────
 
@@ -23,7 +26,9 @@ export const PLANNING_MODELS = [
     note: "The fastest. Knows the least about unusual styles.",
     /** The engine's downloader can fetch it alone. */
     separate: true,
-    untried: null,
+    /** Shown on the page, and keeps the model from being suggested. The only place that
+     *  says it: put null here once a song was finished with the model. */
+    untried: "Enhance worked with this model, but Wavesmith has not finished a song with it yet.",
   },
   {
     name: "acestep-5Hz-lm-1.7B",
@@ -41,8 +46,8 @@ export const PLANNING_MODELS = [
     memoryGb: 12,
     note: "Knows the most, and is the slowest.",
     separate: true,
-    /** Shown on the page. The only place that says it: replace it once Large was run. */
-    untried: "Wavesmith has not been run with this model yet, on this kind of computer or any other.",
+    untried:
+      "Wavesmith has not finished a song with this model yet. On a Mac with 32 GB and other programs open it loaded, and then there was not enough room. Standard is the safer choice on such a computer.",
   },
 ] as const;
 
@@ -57,6 +62,11 @@ const [SMALL, STANDARD, LARGE] = PLANNING_MODELS.map((m) => m.name) as [
 
 export function isPlanningModel(value: unknown): value is PlanningModelName {
   return PLANNING_MODELS.some((m) => m.name === value);
+}
+
+/** False while its `untried` line is there. */
+function finishedASong(name: PlanningModelName): boolean {
+  return PLANNING_MODELS.find((m) => m.name === name)?.untried === null;
 }
 
 /** The app's name for a model, or the engine's own name for one it does not know. */
@@ -151,8 +161,11 @@ export interface PlanningAdvice {
   source: "engine" | "estimate";
   tier: string;
   usableGb: number;
-  /** Small when none is suggested: the lightest there is. */
+  /** The engine's opinion. Small when it suggests none: the lightest there is. */
   recommended: PlanningModelName;
+  /** What Wavesmith suggests: the same, or the largest one below it, but only a model
+   *  it has finished a song with. null: there is none for this computer. */
+  suggested: PlanningModelName | null;
   noneSuggested: boolean;
   available: PlanningModelName[];
   reason: string;
@@ -182,7 +195,11 @@ export function advisePlanning(input: {
   } else {
     reason = `Wavesmith found no Apple Silicon chip and no NVIDIA card. Without one the engine's own table ${pick}.`;
   }
-  return { source: own ? "engine" : "estimate", tier, usableGb, recommended: recommended ?? SMALL, noneSuggested: recommended === null, available, reason };
+  const suggested = recommended && ([recommended, ...available.toReversed()].find(finishedASong) ?? null);
+  if (recommended && suggested !== recommended) {
+    reason += ` Wavesmith has not finished a song with ${planningLabel(recommended)} yet, so it ${suggested ? `suggests ${planningLabel(suggested)}` : "suggests none itself"}.`;
+  }
+  return { source: own ? "engine" : "estimate", tier, usableGb, recommended: recommended ?? SMALL, suggested, noneSuggested: recommended === null, available, reason };
 }
 
 /** The engine's own answer does not list this model. An estimate says nothing
@@ -256,6 +273,7 @@ export interface LocalEngineHealth {
   llmInitialized: boolean;
   loadedModel: string | null;
   loadedLmModel: string | null;
+  booting?: boolean;
 }
 
 export function describeInUse(installed: boolean, health: LocalEngineHealth): string {
@@ -265,6 +283,7 @@ export function describeInUse(installed: boolean, health: LocalEngineHealth): st
       ? "The music engine is not running, so no model is loaded."
       : "The music engine is not installed, so no model is loaded.";
   }
+  if (health.booting) return "The music engine is still starting. It loads its models for the first song.";
   // It answers with the configured name even before loading. No name: no answer in time.
   if (health.loadedModel === null) return "The music engine is busy and did not say which model is loaded.";
   return health.state === "ready"
@@ -280,7 +299,8 @@ export interface WriterOption {
   downloadBytes: number;
 }
 
-/** Smallest first. Sizes: the sum of the files in each model's manifest, read on
+/** Smallest first. Only their sizes are known: no song made with one of them is on
+ *  record, so the page says which would fit and suggests none. Sizes: the sum of the files in each model's manifest, read on
  *  2026-12-24. The four addresses are in docs/DECISIONS.md. */
 export const WRITER_MODELS = [
   { tag: "dolphin3:8b", label: "Dolphin 3 (8B)", downloadBytes: 4_920_757_165 },
@@ -291,10 +311,8 @@ export const WRITER_MODELS = [
 
 export const WRITER_TAGS = WRITER_MODELS.map((m) => m.tag) as [string, ...string[]];
 
-/** Song model, text encoder and VAE of the engine: their files, measured on disk 2026-12-24. */
-export const ENGINE_FILES_BYTES = 4_791_777_711 + 1_207_471_006 + 337_431_813;
-/** Our guess for the system and the app. */
-export const SYSTEM_RESERVED_BYTES = 4e9;
+/** Our guess for the system and the app, in GB of memory (room-limits.ts says what a GB is). */
+export const SYSTEM_RESERVED_GB = 4;
 /** A model needs more memory than its files. Our guess. */
 export const MEMORY_FACTOR = 1.2;
 
@@ -302,15 +320,20 @@ function planningBytes(name: string): number {
   return PLANNING_MODELS.find((m) => m.name === name)?.downloadBytes ?? 0;
 }
 
-/** Set aside for the system and for the music engine with this planning model. */
+/** The one local writing run on record, 2026-12-24: granite3.3:8b in Ollama, asked by Wavesmith.
+ *  The engine was running, but no models were loaded: evidence in docs/ENGINE_NOTES.md §9a. */
+export const WRITER_TRIED = `An 8B model (Granite 3.3) wrote lyrics in 24 seconds on a Mac with ${TESTED_MAC_GB} GB. The music engine was running there, but had not loaded its models yet.`;
+
+/** In bytes: for the system and for the music engine at its measured peak. A smaller planning model than
+ *  Standard was not measured, so it saves nothing here. */
 export function reservedBytes(planningModel: string): number {
-  return SYSTEM_RESERVED_BYTES + MEMORY_FACTOR * (ENGINE_FILES_BYTES + planningBytes(planningModel));
+  const more = Math.max(0, planningBytes(planningModel) - planningBytes(STANDARD));
+  return (SYSTEM_RESERVED_GB + ENGINE_PEAK_GB) * GB + MEMORY_FACTOR * more;
 }
 
-/** The largest download that still fits. A rule of thumb of ours, from file sizes.
- *  1 GB counts as 1e9 bytes although memory has a little more: on the careful side. */
+/** The largest download, in bytes, that still fits beside the engine. */
 export function writerBudgetBytes(memoryGb: number, planningModel: string): number {
-  return Math.max(0, memoryGb * 1e9 - reservedBytes(planningModel)) / MEMORY_FACTOR;
+  return Math.max(0, memoryGb * GB - reservedBytes(planningModel)) / MEMORY_FACTOR;
 }
 
 export interface WriterAdvice {
@@ -328,18 +351,34 @@ export interface WriterAdvice {
 export function adviseWriter(memoryGb: number, planningModels: Array<string | null>): WriterAdvice {
   const beside = planningModels.reduce<string>(
     (most, name) => (name !== null && planningBytes(name) > planningBytes(most) ? name : most),
-    SMALL,
+    STANDARD,
   );
-  const best = WRITER_MODELS.findLast((m) => m.downloadBytes <= writerBudgetBytes(memoryGb, beside));
+  const fitting = WRITER_MODELS.filter((m) => m.downloadBytes <= writerBudgetBytes(memoryGb, beside));
+  const best = fitting.at(-1);
   const rule =
-    `A rule of thumb from file sizes, not a measurement: Wavesmith sets aside ${formatGb(reservedBytes(beside))} of memory. ` +
-    `That is ${formatGb(SYSTEM_RESERVED_BYTES)} for the system, and ${MEMORY_FACTOR} times the files of the music engine (${formatGb(ENGINE_FILES_BYTES)}) and of the planning model ${planningLabel(beside)} (${formatGb(planningBytes(beside))}). ` +
-    `The writing model also counts as ${MEMORY_FACTOR} times its download.`;
+    `A rule of thumb: Wavesmith sets aside ${memoryText(reservedBytes(beside))} of memory. ` +
+    `That is ${SYSTEM_RESERVED_GB} GB for the system and ${memoryText(reservedBytes(beside) - SYSTEM_RESERVED_GB * GB)} for the music engine at its peak with ${planningLabel(beside)}` +
+    (beside === STANDARD ? ", as measured on one Mac. " : `: ${ENGINE_PEAK_GB} GB measured on one Mac with ${planningLabel(STANDARD)}, and the rest estimated from file sizes. `) +
+    `The writing model counts as ${MEMORY_FACTOR} times its download.`;
   const gb = Math.round(memoryGb);
-  return best
-    ? { model: best, fits: true, reason: `The largest of these that fits in ${gb} GB. ${rule}` }
-    : { model: WRITER_MODELS[0], fits: false, reason: `None of these fits comfortably in ${gb} GB, so this is the smallest. ${rule}` };
+  if (!best) {
+    return {
+      model: WRITER_MODELS[0],
+      fits: false,
+      // Not the rule: it would set aside more memory than there is.
+      reason: `You can still use a writing model here. ${WRITER_TRIED} The computer may be slow while a model writes, most of all beside a song that is being made: ${gb} GB is less than both need at once. The larger models below were not tried.`,
+    };
+  }
+  return { model: best, fits: true, reason: `By its size, this is the largest that fits beside the music engine in ${gb} GB. ${rule}` };
 }
+
+/** Memory, counted as macOS does. */
+function memoryText(bytes: number): string {
+  return `${Number((bytes / GB).toFixed(1))} GB`;
+}
+
+/** What the three memory figures under This computer have to do with each other. */
+export const MEMORY_FIGURES = `“Memory for models” is what the music engine’s check counts on, and the figure beside each planning model is what its makers say that one model needs. A whole song needs more, because several models work together: on one Mac with ${TESTED_MAC_GB} GB they took ${ENGINE_REST_GB} GB once loaded, and up to ${ENGINE_PEAK_GB} GB for some seconds in each song. The computer puts what does not fit on its startup disk, which works but is slower.`;
 
 /** Download sizes are shown as sold: 1 GB is a thousand million bytes. */
 export function formatGb(bytes: number): string {

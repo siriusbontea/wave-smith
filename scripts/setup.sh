@@ -10,6 +10,8 @@
 #
 #   --no-engine   only the app: no engine, models, stems, MIDI or aligner. install.sh --demo uses it.
 set -uo pipefail
+# The Hugging Face downloader reports usage unless told not to. Settings downloads models the same way.
+export HF_HUB_DISABLE_TELEMETRY=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE_TAG="v0.1.8"
@@ -72,28 +74,32 @@ dir_bytes() {
   du -sk "$dir" 2>/dev/null | awk '{print $1 * 1024}'
 }
 
-# Percent and ETA from how fast the checkpoints directory is growing.
+# WAVESMITH_PROGRESS_BEGIN
+# Prints "<percent> <seconds left, or null>" of one download, from the size of the checkpoints folder.
+# $1 size at the start, $2 size now, $3 size when done, $4 seconds since the start.
+# What was there before does not count, so the bar of the second download does not start at two thirds.
+# The downloader writes in large jumps: before the first 200 MB, a time would be off by hours.
+download_progress() {
+  local base="$1" now="$2" target="$3" elapsed="$4" pct=0 eta="null"
+  local need=$((target - base)) gained=$((now - base))
+  if [[ "$need" -gt 0 && "$gained" -gt 0 ]]; then
+    pct=$((gained * 100 / need))
+    if [[ "$pct" -gt 99 ]]; then pct=99; fi
+    if [[ "$elapsed" -ge 10 && "$gained" -ge 200000000 && "$need" -gt "$gained" ]]; then
+      eta=$(((need - gained) * elapsed / gained))
+    fi
+  fi
+  printf '%s %s\n' "$pct" "$eta"
+}
+# WAVESMITH_PROGRESS_END
+
 watch_download() {
   local dir="$1" target="$2" message="$3" pid="$4"
-  local base_b start_s
+  local base_b start_s pct eta
   base_b="$(dir_bytes "$dir")"
   start_s="$(date +%s)"
   while kill -0 "$pid" 2>/dev/null; do
-    local now_b now_s pct eta elapsed gained
-    now_b="$(dir_bytes "$dir")"
-    now_s="$(date +%s)"
-    pct=0
-    eta="null"
-    if [[ "$target" -gt 0 ]]; then
-      pct=$((now_b * 100 / target))
-      [[ "$pct" -gt 99 ]] && pct=99
-      [[ "$pct" -lt 0 ]] && pct=0
-    fi
-    elapsed=$((now_s - start_s))
-    gained=$((now_b - base_b))
-    if [[ "$elapsed" -ge 3 && "$gained" -gt 0 && "$target" -gt "$now_b" ]]; then
-      eta=$(((target - now_b) * elapsed / gained))
-    fi
+    read -r pct eta <<<"$(download_progress "$base_b" "$(dir_bytes "$dir")" "$target" $(($(date +%s) - start_s)))"
     write_progress "weights" "$pct" "$eta" "$message" 1
     sleep 2
   done
@@ -206,6 +212,9 @@ if [[ $ENGINE -eq 1 ]]; then
       warn "acestep-v15-base download failed — Extend stays unavailable until weights are present. Turbo forge still works."
   fi
   if [[ -f "$BASE_WEIGHT" ]]; then ok "Base model weights present (Extend)"; else warn "Base model not downloaded (Extend disabled)"; fi
+
+  # Else the page would stay at the last download's 99% for the several minutes that these take.
+  write_progress "tools" "null" "null" "Installing the tools that time lyrics, split a song into parts and write notes" 1
 
   # Lyric aligner: stable-ts + Whisper, CPU, offline after the first weight download.
   ALIGN_VENV="$ROOT/.venv-align"

@@ -89,3 +89,25 @@ test("failed and stopped setup explain the next step", async ({ page }) => {
     fs.rmSync(file, { force: true });
   }
 });
+
+test("no engine advice before the page knows whether setup is running", async ({ page }) => {
+  const health = (await (await page.request.get("/api/health")).json()) as { engine: object };
+  await page.route("**/api/health", (route) =>
+    route.fulfill({ json: { ...health, mockEngine: false, engine: { ...health.engine, state: "offline", installed: true } } }),
+  );
+  let answer: () => void = () => {};
+  const known = new Promise<void>((resolve) => (answer = resolve));
+  // While setup downloads on a slow disk, this answer took several seconds.
+  await page.route("**/api/setup", async (route) => {
+    await known;
+    await route.fulfill({ json: { running: true, phase: "weights", percent: 2, etaSeconds: 900, message: "Downloading the music models" } });
+  });
+  const answered = page.waitForResponse("**/api/health");
+  await page.goto("/");
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(page.getByText("restart Wavesmith in Terminal")).toHaveCount(0);
+  answer();
+  await expect(page.getByTestId("setup-screen")).toBeVisible();
+  await expect(page.getByText("restart Wavesmith in Terminal")).toHaveCount(0);
+});

@@ -405,7 +405,9 @@ export function SongView({ id }: { id: string }) {
           {song.lrc ? (
             <p className="text-xs text-muted-foreground">
               {song.lyricTimings?.source === "aligned"
-                ? "Word timings are saved with this song."
+                ? song.lyricTimings.lines.some((line) => line.estimated)
+                  ? `Word timings are saved with this song. ${song.lyricTimings.lines.filter((line) => line.estimated).length} of ${song.lyricTimings.lines.length} lines were not heard clearly, so their times are estimates.`
+                  : "Word timings are saved with this song."
                 : song.lyricTimings?.source === "mock"
                   ? "Rough estimates are saved with this song. They are not measured times."
                   : "Line times are saved with this song."}

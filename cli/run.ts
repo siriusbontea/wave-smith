@@ -285,7 +285,7 @@ async function start(io: CliIo, flags: Flags): Promise<number> {
       io.stderr("Couldn't start Wavesmith in the background.\nFix: run wavesmith doctor\n");
       return 1;
     }
-    const ready = await io.waitUntilListening(port, 120_000);
+    const ready = await io.waitUntilAnswering(port, 120_000);
     if (!ready) {
       io.stderr("Wavesmith is still starting.\nFix: run wavesmith logs\n");
       return 1;
@@ -497,14 +497,12 @@ function uninstall(io: CliIo, flags: Flags): number {
   // Removing the state folder would lose the only record of a copy that may still be running.
   if (stop(io) !== 0) return 1;
   const plistPath = `${io.home}/Library/LaunchAgents/com.wavesmith.login.plist`;
-  if (io.platform === "darwin") {
-    io.exec("launchctl", ["bootout", `gui/${io.uid}`, plistPath]);
-  }
+  const loginItemLeft = io.platform === "darwin" && !endLoginItem(io, plistPath);
   let deleteData = flags.deleteData;
   let deleteWeights = flags.deleteWeights;
   if (!flags.deleteData && !flags.deleteWeights && io.isTty()) {
     const songs = io.prompt(`Delete your songs in ${dataDir(io)}? [y/N] `);
-    const models = songs === null ? null : io.prompt(`Delete the music engine and its models (about 10 GB) in ${engineDir(io)}? [y/N] `);
+    const models = songs === null ? null : io.prompt(`Delete the music engine and its models (about 16 GB, more if you downloaded other models) in ${engineDir(io)}? [y/N] `);
     if (songs === null || models === null) {
       io.stderr("There was no answer, so nothing was removed. Run wavesmith uninstall again.\n");
       return 1;
@@ -561,10 +559,12 @@ function uninstall(io: CliIo, flags: Flags): number {
     if (!text || !text.includes("# Wavesmith")) continue;
     io.writeText(file, stripWavesmithPath(text));
   }
+  if (loginItemLeft) io.stderr(LOGIN_ITEM_LEFT);
   if (refused > 0) {
     io.stderr("Uninstall did not delete those folders.\n");
     return 1;
   }
+  if (loginItemLeft) return 1;
   io.stdout(
     io.platform === "darwin"
       ? "Wavesmith is removed from the menu bar, the login item, and ~/.local/bin.\n"
@@ -592,6 +592,19 @@ function yes(answer: string): boolean {
   return value === "y" || value === "yes";
 }
 
+const LOGIN_ITEM_LEFT =
+  "macOS did not end the login item. Its file is removed, so it is gone after you log out and in again. If you still see Wavesmith in System Settings, under General, Login Items, remove it there.\n";
+
+/** launchctl's answer when it does not know a service. */
+const NO_SUCH_SERVICE = 113;
+
+/** False when macOS still has a login item of ours registered. Mostly there is none, and launchctl then fails too. */
+function endLoginItem(io: CliIo, plistPath: string): boolean {
+  const there = io.exists(plistPath);
+  if (io.exec("launchctl", ["bootout", `gui/${io.uid}`, plistPath]).code === 0 || !there) return true;
+  return io.exec("launchctl", ["print", `gui/${io.uid}/com.wavesmith.login`]).code === NO_SUCH_SERVICE;
+}
+
 function login(io: CliIo, rest: readonly string[]): number {
   const action = rest[0] ?? "status";
   const plistPath = `${io.home}/Library/LaunchAgents/com.wavesmith.login.plist`;
@@ -608,8 +621,12 @@ function login(io: CliIo, rest: readonly string[]): number {
     return 1;
   }
   if (action === "off") {
-    io.exec("launchctl", ["bootout", `gui/${io.uid}`, plistPath]);
+    const ended = endLoginItem(io, plistPath);
     io.remove(plistPath);
+    if (!ended) {
+      io.stderr(LOGIN_ITEM_LEFT);
+      return 1;
+    }
     io.stdout("Launch at login is off.\n");
     return 0;
   }
