@@ -127,7 +127,7 @@ On Linux, see [Linux](#linux) below. On a Mac, one line installs Homebrew if you
 **If Homebrew is not on your Mac**, the installer says so and asks for the password you log in with, because Homebrew makes a folder outside your home folder. macOS asks for it in the Terminal window. Wavesmith does not see it. Your account must be an administrator. Without a password question, for example when no Terminal window belongs to the installer, it stops and names the line that installs Homebrew. This part was tested with stand-ins for Homebrew and `sudo` only, not on a Mac without Homebrew.
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/siriusbontea/wave-smith/98a3e9d035ee32c84c6778321783600e5854145c/scripts/install.sh | bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/siriusbontea/wave-smith/a6e2718e3ca15ad1bec117efe1d38a95f793c9b1/scripts/install.sh | bash
 ```
 
 When it says that Wavesmith is installed, **open a new Terminal window**. The `wavesmith` command is not known in the old one. There, type:
@@ -182,7 +182,7 @@ cd ~/Wavesmith && ./scripts/install.sh --demo
 
 Open a new terminal window and type `wavesmith start`. The commands in the table above work, except launch at login; the menu bar app is only for a Mac.
 
-These lines were tested in a new Ubuntu 24.04 container on an ARM processor. The installer brings its own Node, pnpm and, for the engine, uv. It needs no administrator rights once those packages are there. Other systems, what is checked, and how to try the engine: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md). Do not use the Mac line above on Linux. It is an older version of the installer that only knows the Mac.
+These lines were tested in a new Ubuntu 24.04 container on an ARM processor. The installer brings its own Node, pnpm and, for the engine, uv. It needs no administrator rights once those packages are there. Other systems, what is checked, and how to try the engine: [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md). On Linux, use these lines and not the Mac line in Quickstart: they install demo mode, which is what was tested.
 
 ### Menu bar
 
