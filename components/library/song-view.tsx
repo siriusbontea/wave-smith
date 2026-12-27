@@ -1,6 +1,6 @@
 /**
  * components/library/song-view.tsx — full song view (spec §9.3).
- * Waveform, metadata editor, plain lyrics, downloads, stems, delete.
+ * Waveform, metadata editor, title ideas, plain lyrics, downloads, stems, delete.
  */
 "use client";
 
@@ -11,7 +11,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { CoverArt } from "@/components/cover-art";
+import { InfoTip } from "@/components/info-tip";
 import { SectionEditor } from "@/components/library/section-editor";
+import { TitleIdeas } from "@/components/library/title-ideas";
 import { Waveform } from "@/components/waveform";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,11 +32,14 @@ import {
   type MidiView,
   type SongView,
 } from "@/lib/client/api";
-import { NOTES_SETUP, PARTS_SETUP } from "@/lib/setup-hints";
+import { setupHint } from "@/lib/setup-hints";
 import { usePlayer } from "@/lib/audio/store";
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
+import { hostedEngineOfSong } from "@/lib/engine/hosted-catalog";
 import { formatDate, formatTime } from "@/lib/format";
+import { TIME_SIGNATURES } from "@/lib/music";
+import { tidyLyrics } from "@/lib/songs/sections";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 const MIDI_SOURCES = ["master", "vocals", "drums", "bass", "other"] as const;
@@ -113,9 +118,14 @@ export function SongView({ id }: { id: string }) {
     setTimeSig(song.timeSignature ?? "");
   }
 
-  // Stage this song in the shared player without autoplay (waveform binds here).
+  // Stage this song in the shared player without autoplay, once for each page opened.
+  // Not while another song plays: opening a page must not stop the music.
+  const stagedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!song) return;
+    if (!song || stagedRef.current === song.id) return;
+    stagedRef.current = song.id;
+    const player = usePlayer.getState();
+    if (player.isPlaying && player.current?.id !== song.id) return;
     load(
       {
         id: song.id,
@@ -128,10 +138,12 @@ export function SongView({ id }: { id: string }) {
     );
   }, [song, load]);
 
+  // What saving would erase, such as a space at the end, is no change. The lyrics stored may be untidy too.
+  const lyricsDirty = Boolean(song && tidyLyrics(lyrics) !== tidyLyrics(song.lyrics ?? ""));
   const dirty = Boolean(
     song &&
-      (title !== song.title ||
-        lyrics !== (song.lyrics ?? "") ||
+      ((title.trim() || song.title.trim()) !== song.title.trim() ||
+        lyricsDirty ||
         bpm !== (song.bpm != null ? String(song.bpm) : "") ||
         keyScale !== (song.keyScale ?? "") ||
         timeSig !== (song.timeSignature ?? "")),
@@ -161,14 +173,19 @@ export function SongView({ id }: { id: string }) {
   }, [dirty]);
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      patchSong(id, {
-        title: title.trim() || song!.title,
-        lyrics: lyrics.trim() ? lyrics : null,
+    mutationFn: () => {
+      // Tidied here and not while typing. The boxes show what was saved.
+      const tidy = { title: title.trim() || song!.title, lyrics: tidyLyrics(lyrics) };
+      setTitle(tidy.title);
+      setLyrics(tidy.lyrics);
+      return patchSong(id, {
+        title: tidy.title,
+        lyrics: tidy.lyrics || null,
         bpm: bpm ? Number(bpm) : null,
         keyScale: keyScale || null,
         timeSignature: (timeSig as "2" | "3" | "4" | "6") || null,
-      }),
+      });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["song", id] });
       void queryClient.invalidateQueries({ queryKey: ["songs"] });
@@ -270,6 +287,14 @@ export function SongView({ id }: { id: string }) {
   }
 
   const isCurrent = current?.id === song.id;
+  const playerSong = {
+    id: song.id,
+    title: song.title,
+    artSeed: song.artSeed,
+    audioPath: song.audioPath,
+    durationS: song.durationS,
+  };
+  const madeBy = hostedEngineOfSong(song.model);
 
   return (
     <div className="flex flex-col gap-8" data-testid="song-view">
@@ -282,17 +307,12 @@ export function SongView({ id }: { id: string }) {
             {health?.mockEngine ? " · sample clip" : ""}
             {song.bpm ? ` · ${song.bpm} bpm` : ""}
             {song.keyScale ? ` · ${song.keyScale}` : ""}
+            {madeBy ? ` · made by ${madeBy}` : ""}
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button
               data-testid="song-play"
-              onClick={() => (isCurrent ? toggle() : load({
-                id: song.id,
-                title: song.title,
-                artSeed: song.artSeed,
-                audioPath: song.audioPath,
-                durationS: song.durationS,
-              }, true))}
+              onClick={() => (isCurrent ? toggle() : load(playerSong, true))}
             >
               {isCurrent && isPlaying ? <Pause className="size-4" /> : <Play className="size-4" />}
               {isCurrent && isPlaying ? "Pause" : "Play"}
@@ -315,22 +335,33 @@ export function SongView({ id }: { id: string }) {
                     <Download className="size-4" /> Download MP3
                   </a>
                 </Button>
+                <InfoTip about="WAV and MP3">
+                  WAV keeps the full quality, for editing or mixing. MP3 is a smaller file, for sharing.
+                </InfoTip>
               </>
             )}
           </div>
         </div>
       </div>
 
-      <Waveform songId={song.id} />
+      <div className="grid gap-2">
+        <Waveform song={playerSong} />
+        {current && !isCurrent ? (
+          <p className="text-sm text-muted-foreground" data-testid="other-song-in-player">
+            “{current.title}” is in the player. Press Play above to switch to this song.
+          </p>
+        ) : null}
+      </div>
 
       <SectionEditor
         key={song.id}
         songId={song.id}
         durationS={song.durationS}
         lyrics={lyrics}
+        savedLyrics={song.lyrics ?? ""}
         timings={song.lyricTimings ?? null}
         onLyricsChange={setLyrics}
-        lyricsDirty={lyrics !== (song.lyrics ?? "")}
+        lyricsDirty={lyricsDirty}
         onSaveLyrics={() => saveMutation.mutate()}
       />
 
@@ -354,11 +385,12 @@ export function SongView({ id }: { id: string }) {
       </div>
 
       <section className="grid gap-4 rounded-xl border bg-card p-4">
-        <h2 className="font-medium">Metadata</h2>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <h2 className="font-medium">Song details</h2>
+        <div className="grid items-start gap-3 sm:grid-cols-2">
           <div className="grid gap-1.5">
             <Label htmlFor="title">Title</Label>
             <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <TitleIdeas key={song.id} title={title} prompt={song.prompt} lyrics={lyrics} onPick={setTitle} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="bpm">BPM</Label>
@@ -374,8 +406,8 @@ export function SongView({ id }: { id: string }) {
               <SelectTrigger id="time"><SelectValue placeholder="—" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">—</SelectItem>
-                {(["2", "3", "4", "6"] as const).map((t) => (
-                  <SelectItem key={t} value={t}>{t}/4</SelectItem>
+                {TIME_SIGNATURES.map((t) => (
+                  <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -395,7 +427,9 @@ export function SongView({ id }: { id: string }) {
           {song.lrc ? (
             <p className="text-xs text-muted-foreground">
               {song.lyricTimings?.source === "aligned"
-                ? "Word timings are saved with this song."
+                ? song.lyricTimings.lines.some((line) => line.estimated)
+                  ? `Word timings are saved with this song. ${song.lyricTimings.lines.filter((line) => line.estimated).length} of ${song.lyricTimings.lines.length} lines were not heard clearly, so their times are estimates.`
+                  : "Word timings are saved with this song."
                 : song.lyricTimings?.source === "mock"
                   ? "Rough estimates are saved with this song. They are not measured times."
                   : "Line times are saved with this song."}
@@ -421,7 +455,7 @@ export function SongView({ id }: { id: string }) {
         <details className="mt-1 text-sm text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">A tool on this computer splits the song. It can take a few minutes.</p>
-          <p className="mt-1">Setup command: {PARTS_SETUP}</p>
+          <p className="mt-1 break-words">If the tool is missing: {setupHint(health?.setupCommand)}</p>
         </details>
         {stemsJob ? <JobProgress job={stemsJob} label="stems" /> : null}
         {stemsReady ? (
@@ -466,7 +500,7 @@ export function SongView({ id }: { id: string }) {
         <details className="mt-1 text-sm text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">A tool on this computer guesses the notes. The file is saved with the song.</p>
-          <p className="mt-1">Setup command: {NOTES_SETUP}</p>
+          <p className="mt-1 break-words">If the tool is missing: {setupHint(health?.setupCommand)}</p>
         </details>
         {midiJob ? (
           <JobProgress
@@ -483,10 +517,7 @@ export function SongView({ id }: { id: string }) {
           <ul className="mt-4 flex flex-col gap-2">
             {song.midi!.map((m: MidiView) => (
               <li key={m.id} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
-                <div className="min-w-0">
-                  <span className="capitalize text-sm">{m.source === "master" ? "Full mix" : m.source}</span>
-                  <p className="truncate font-mono text-xs text-muted-foreground">{m.path}</p>
-                </div>
+                <span className="capitalize text-sm">{m.source === "master" ? "Full mix" : m.source}</span>
                 <Button variant="outline" size="sm" asChild>
                   <a href={`/api/audio/${m.path}`} download data-testid={`download-midi-${m.source}`}>
                     <Download className="size-4" /> Download notes

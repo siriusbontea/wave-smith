@@ -114,6 +114,17 @@ export function parseLsof(output: string): Listener[] {
   return rows;
 }
 
+/** `lsof -Fpn`: a p line for each process, then an n line for each of its sockets. Another program can hold the same port on another address. */
+export function parseLoopbackPids(output: string, port: number): number[] {
+  const pids = new Set<number>();
+  let pid = 0;
+  for (const line of output.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line === `n127.0.0.1:${port}` && Number.isInteger(pid) && pid > 1) pids.add(pid);
+  }
+  return [...pids];
+}
+
 function splitHostPort(local: string): Listener | null {
   if (local.startsWith("[")) {
     const end = local.indexOf("]");

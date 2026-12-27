@@ -1,18 +1,22 @@
 /**
  * components/onboarding-tour.tsx — skippable 4-step tour on first launch.
  * A real modal: focus stays inside, Escape closes, Next opens the page it describes.
+ * A paired phone may not change the computer's settings, so it remembers for itself
+ * that the tour is done.
  */
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { useBlockingSetup } from "@/components/setup-gate";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { fetchHealth, withWavesmithHeaders } from "@/lib/client/api";
+import { fetchHealth, hostedEngine, withWavesmithHeaders } from "@/lib/client/api";
 
 interface SettingsView {
   settings: Record<string, string>;
+  client?: string;
 }
 
 async function fetchSettings(): Promise<SettingsView> {
@@ -32,6 +36,24 @@ async function completeOnboarding(): Promise<void> {
   );
 }
 
+const DONE_HERE = "wavesmith-tour-done";
+
+function doneOnThisPhone(): boolean {
+  try {
+    return window.localStorage.getItem(DONE_HERE) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberOnThisPhone(): void {
+  try {
+    window.localStorage.setItem(DONE_HERE, "1");
+  } catch {
+    // A browser that keeps nothing shows the tour again next time.
+  }
+}
+
 const STEPS = [
   {
     title: "Create",
@@ -41,6 +63,7 @@ const STEPS = [
   {
     title: "Forge",
     body: "Hit Forge to queue the song. It is made on this computer.",
+    phoneBody: "Hit Forge to queue the song. The computer makes it.",
     demoBody: "Hit Forge to walk through the steps. Demo mode plays a short sample. It does not generate music.",
     path: "/",
   },
@@ -76,15 +99,18 @@ export function OnboardingTour() {
   const [dismissed, setDismissed] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  const onPhone = data?.client === "phone";
   const doneMutation = useMutation({
-    mutationFn: completeOnboarding,
+    mutationFn: async () => (onPhone ? rememberOnThisPhone() : completeOnboarding()),
     onSuccess: () => {
       setDismissed(true);
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
   });
 
-  const open = !dismissed && data?.settings.onboarding_complete !== "1" && data != null;
+  // The tour walks through pages that an unfinished setup still covers.
+  const setup = useBlockingSetup();
+  const open = !setup && !dismissed && data != null && data.settings.onboarding_complete !== "1" && !(onPhone && doneOnThisPhone());
 
   useEffect(() => {
     if (!open) return;
@@ -117,7 +143,15 @@ export function OnboardingTour() {
   if (!open) return null;
 
   const current = STEPS[step]!;
-  const body = "demoBody" in current && health?.mockEngine ? current.demoBody : current.body;
+  const hosted = hostedEngine(health);
+  const body =
+    "demoBody" in current && health?.mockEngine
+      ? current.demoBody
+      : current.title === "Forge" && hosted
+        ? `Hit Forge to queue the song. ${hosted.name} makes it.`
+        : "phoneBody" in current && onPhone
+          ? current.phoneBody
+          : current.body;
 
   function go(nextStep: number) {
     const target = STEPS[nextStep];

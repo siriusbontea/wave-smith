@@ -412,7 +412,7 @@
    }
   ],
   "open_questions": [
-   "The checkout is not a git repo (per environment), so the v0.1.8 tag pin could not be verified against git metadata; line numbers cited are from the working tree at /Users/zathras/WAVESMITH_Project/engine/ACE-Step-1.5.",
+   "The checkout is not a git repo (per environment), so the v0.1.8 tag pin could not be verified against git metadata; line numbers cited are from the working tree at ~/WAVESMITH_Project/engine/ACE-Step-1.5.",
    "Whether the acestep-5Hz-lm weights themselves received safety/RLHF tuning is unknowable from serving code; only the absence of serving-side filtering is established. Empirically test with explicit lyrics during M0 ground-truth rendering.",
    "Edge case: inference.py:804 reads lm_generated_metadata.get(\"caption\") inside the use_lm branch; if the LM returns empty metadata (all_metadata_list empty -> lm_generated_metadata=None) with use_cot_caption=true this would raise AttributeError \u2014 worth a defensive try/catch expectation in the client (job would fail with error).",
    "The /format_input and /v1/create_sample endpoints hold an app-level LLM init lock but the LM generate call itself is outside the job queue \u2014 concurrent Enhance calls during a running generation share the same LLMHandler; nano-vllm has an internal generate() lock but pt/mlx paths may contend. Serialize Enhance calls client-side to be safe.",

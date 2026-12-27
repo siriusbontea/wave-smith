@@ -24,6 +24,8 @@ export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
   retries: 0,
+  // How long a check waits for its condition. The usual 5 seconds were short on a busy computer.
+  expect: { timeout: 15_000 },
   // One server and one library. Parallel workers would see each other's jobs.
   workers: 1,
   use: {

@@ -12,6 +12,7 @@ import { CoverArt } from "@/components/cover-art";
 import { patchSong, type SongView } from "@/lib/client/api";
 import { usePlayer } from "@/lib/audio/store";
 import { formatDate, formatTime } from "@/lib/format";
+import { hostedEngineOfSong } from "@/lib/engine/hosted-catalog";
 import { cn } from "@/lib/utils";
 
 export function SongCard({ song, view }: { song: SongView; view: "grid" | "list" }) {
@@ -66,10 +67,12 @@ export function SongCard({ song, view }: { song: SongView; view: "grid" | "list"
     </button>
   );
 
+  const madeBy = hostedEngineOfSong(song.model);
   const meta = (
     <p className="truncate text-xs text-muted-foreground">
       {song.durationS ? formatTime(song.durationS) : "—"} · {formatDate(song.createdAt)}
       {song.bpm ? ` · ${song.bpm} bpm` : ""}
+      {madeBy ? ` · made by ${madeBy}` : ""}
       {song.editKind === "repaint" ? " · section edit" : song.editKind === "extend" ? " · extended" : ""}
     </p>
   );

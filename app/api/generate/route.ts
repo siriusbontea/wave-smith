@@ -5,7 +5,12 @@
  */
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { hostedEngineInUse } from "@/lib/engine/choice";
+import { HOSTED_ENGINES } from "@/lib/engine/hosted-catalog";
+import { env } from "@/lib/env";
 import { getQueue } from "@/lib/queue";
+import { NO_HOSTED_FORGE_DURING_SETUP } from "@/lib/setup/progress";
+import { readSetupStatus } from "@/lib/setup/status";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +27,8 @@ const GenerateSchema = z
     variations: z.number().int().min(1).max(4).default(2),
     seed: z.number().int().min(0).max(0xffffffff).optional(),
     idempotencyKey: z.string().min(8).max(80).optional(),
+    /** "Test generation" in Settings. Never sent to a service that charges. */
+    test: z.boolean().default(false),
   })
   .strict();
 
@@ -39,6 +46,19 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  const placed = getQueue().submit("generate", parsed.data);
+  const { test, ...payload } = parsed.data;
+  const hosted = hostedEngineInUse();
+  // The page hides the button, but a tab from before the switch still has it.
+  if (test && hosted) {
+    const { name, company } = HOSTED_ENGINES[hosted];
+    return NextResponse.json(
+      { error: `${name} is selected, and ${company} would charge for a test. Nothing was sent.` },
+      { status: 409 },
+    );
+  }
+  if (hosted && readSetupStatus(env.dataDir).running) {
+    return NextResponse.json({ error: `${NO_HOSTED_FORGE_DURING_SETUP} Nothing was sent.` }, { status: 409 });
+  }
+  const placed = getQueue().submit("generate", payload);
   return NextResponse.json({ jobId: placed.id, merged: placed.merged }, { status: 202 });
 }

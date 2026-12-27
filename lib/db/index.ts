@@ -51,7 +51,7 @@ function withMigrateLock(dbPath: string, run: () => void): void {
   const started = Date.now();
   for (;;) {
     try {
-      const fd = fs.openSync(lockPath, "wx");
+      const fd = fs.openSync(/*turbopackIgnore: true*/ lockPath, "wx");
       try {
         run();
       } finally {
@@ -63,7 +63,7 @@ function withMigrateLock(dbPath: string, run: () => void): void {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") throw err;
       try {
-        if (Date.now() - fs.statSync(lockPath).mtimeMs > 30_000) fs.rmSync(lockPath, { force: true });
+        if (Date.now() - fs.statSync(/*turbopackIgnore: true*/ lockPath).mtimeMs > 30_000) fs.rmSync(/*turbopackIgnore: true*/ lockPath, { force: true });
       } catch {
         // The other worker removed it.
       }

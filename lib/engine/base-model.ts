@@ -8,9 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { env } from "@/lib/env";
-import { BASE_MODEL_SETUP } from "@/lib/setup-hints";
-
-export { BASE_MODEL_SETUP };
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 
 export const TURBO_DIT_MODEL = "acestep-v15-turbo";
 export const BASE_DIT_MODEL = "acestep-v15-base";
@@ -19,13 +17,13 @@ export const BASE_INFERENCE_STEPS = 50;
 export const BASE_GUIDANCE_SCALE = 7;
 
 export const BASE_MODEL_MISSING =
-  "Making a song longer needs an extra download. Ask whoever set up Wavesmith to finish setup. New songs still work.";
+  `Making a song longer needs an extra download. ${RUN_INSTALLER_AGAIN} New songs still work.`;
 
 /** A real shard is gigabytes. A 1-byte or truncated file must not count as ready. */
 export const MIN_BASE_WEIGHT_BYTES = 1024 * 1024;
 
 export function baseCheckpointDir(engineDir = env.ENGINE_DIR): string {
-  return path.resolve(engineDir, "checkpoints", BASE_DIT_MODEL);
+  return path.resolve(/*turbopackIgnore: true*/ engineDir, "checkpoints", BASE_DIT_MODEL);
 }
 
 function fileSize(abs: string): number {
@@ -64,7 +62,7 @@ function indexReady(dir: string, name: string): boolean {
 /** True when the base checkpoint directory contains real, non-empty weight files. */
 export function baseModelOnDisk(engineDir = env.ENGINE_DIR): boolean {
   const dir = baseCheckpointDir(engineDir);
-  if (!fs.existsSync(dir)) return false;
+  if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) return false;
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir);
@@ -74,7 +72,7 @@ export function baseModelOnDisk(engineDir = env.ENGINE_DIR): boolean {
   for (const name of names) {
     const weight = name.endsWith(".safetensors") || name.endsWith(".bin");
     const index = name.endsWith(".index.json");
-    if (weight && !index && fileSize(path.join(dir, name)) >= MIN_BASE_WEIGHT_BYTES) return true;
+    if (weight && !index && fileSize(path.join(/*turbopackIgnore: true*/ dir, name)) >= MIN_BASE_WEIGHT_BYTES) return true;
   }
   return names.some((name) => name.endsWith(".index.json") && indexReady(dir, name));
 }

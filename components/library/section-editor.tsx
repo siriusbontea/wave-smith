@@ -2,9 +2,9 @@
  * components/library/section-editor.tsx — section timeline.
  *
  * Regenerate is a turbo repaint of one time range. Extend loads the base
- * model and runs complete, then restores turbo. Cuts follow stored word
- * timings when they still match the lyrics, and tag estimates otherwise.
- * Vocal-only swap is not offered — repaint rewrites the whole range.
+ * model and runs complete, then restores turbo. A section keeps the cut of its
+ * timed lines while its words are rewritten; without one the page says how the
+ * section is placed (lib/songs/sections.ts). Vocal-only swap is not offered — repaint rewrites the whole range.
  */
 "use client";
 
@@ -12,6 +12,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ShortDiskWarning } from "@/components/short-disk";
+import { StopJob } from "@/components/stop-job";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -20,19 +22,45 @@ import { alignLyrics, editSong, fetchHealth, fetchJobs, type JobView } from "@/l
 import { reportActionError } from "@/lib/client/report-error";
 import { useHeldSubmit } from "@/lib/client/use-held-submit";
 import { formatTime } from "@/lib/format";
+import { needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { detectLyricsLanguage, VOCAL_LANGUAGE_LABELS, VOCAL_LANGUAGES, type VocalLanguage } from "@/lib/lyrics/language";
-import { ALIGNER_SETUP } from "@/lib/setup-hints";
-import type { LyricTimings } from "@/lib/lyrics/timings";
-import { replaceSectionBody, sectionsForTimeline } from "@/lib/songs/sections";
+import { setupHint } from "@/lib/setup-hints";
+import { singableLines, type LyricTimings } from "@/lib/lyrics/timings";
+import { LONGER_DISK_GB, LONGER_ROOM_GB, TESTED_MAC_GB } from "@/lib/setup/room-limits";
+import { piecesAt, sectionsForTimeline, tidyLyrics, type PlacedSection, type SectionPlace } from "@/lib/songs/sections";
 
 const LANGUAGE_OPTIONS: VocalLanguage[] = [...VOCAL_LANGUAGES].sort((a, b) =>
   VOCAL_LANGUAGE_LABELS[a].localeCompare(VOCAL_LANGUAGE_LABELS[b]),
 );
 
+/** What a section says when its cut is not one that was heard. "tags" is said once, at the top. */
+const PLACE_NOTES: Partial<Record<SectionPlace, string>> = {
+  unheard: "No line of this section was heard clearly, so its time is a guess between the lines around it.",
+  "no-words": "Nothing was timed in this section, so its time is estimated from the lyric tags.",
+  "not-found":
+    "The sections have changed since the lyrics were timed, and Wavesmith can't tell where this one is in the recording. Its time is estimated from the lyric tags. If these words are sung in the recording, save the lyrics and time them again.",
+};
+
+/** The section being typed in, with the lyrics around it. */
+interface Draft {
+  index: number;
+  before: string;
+  text: string;
+  after: string;
+  /** The whole lyrics it made. When they are no longer these, the draft is over. */
+  lyrics: string;
+}
+
+/** The recording still has the words that were timed, whatever the box says. */
+function wordsChanged(section: PlacedSection): boolean {
+  return singableLines(section.body).join("\n") !== (section.lines ?? []).map((line) => line.text.trim()).join("\n");
+}
+
 export function SectionEditor({
   songId,
   durationS,
   lyrics,
+  savedLyrics,
   timings,
   onLyricsChange,
   lyricsDirty,
@@ -41,6 +69,8 @@ export function SectionEditor({
   songId: string;
   durationS: number | null;
   lyrics: string;
+  /** As stored with the song, so without the edits on the page. */
+  savedLyrics: string;
   timings: LyricTimings | null;
   onLyricsChange: (next: string) => void;
   lyricsDirty?: boolean;
@@ -58,9 +88,20 @@ export function SectionEditor({
   const [knownEditIds, setKnownEditIds] = useState<Set<string> | null>(null);
   const held = useHeldSubmit();
   const timeline = useMemo(
-    () => sectionsForTimeline(lyrics, durationS ?? 0, timings),
-    [lyrics, durationS, timings],
+    () => sectionsForTimeline(lyrics, durationS ?? 0, timings, savedLyrics),
+    [lyrics, durationS, timings, savedLyrics],
   );
+  // The box shows what was typed, and not the section read back out of the lyrics:
+  // reading back loses the space or the new line that was typed last.
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const typing = draft?.lyrics === lyrics ? draft : null;
+  const typeInSection = (index: number, text: string) => {
+    const around = typing?.index === index ? typing : piecesAt(lyrics, index);
+    if (!around) return;
+    const next = around.before + text + around.after;
+    setDraft({ index, before: around.before, text, after: around.after, lyrics: next });
+    onLyricsChange(next);
+  };
   const sections = timeline.sections;
 
   const { data: jobs } = useQuery({
@@ -110,11 +151,15 @@ export function SectionEditor({
     queryFn: ({ signal }) => fetchHealth(signal),
     staleTime: 15_000,
   });
+  // Only the engine on this computer can change a finished song.
+  const hostedId = health?.musicEngine && health.musicEngine.id !== "local" ? health.musicEngine.id : null;
   const baseReady = health?.extend?.ready ?? health?.mockEngine ?? false;
 
   const alignJob = jobs?.find(
     (j) => j.songId === songId && j.type === "align" && (j.status === "queued" || j.status === "running"),
   );
+  // The list is newest first. A failure stays on the page: a toast is gone after seconds.
+  const newestAlign = jobs?.find((j) => j.songId === songId && j.type === "align");
   const seenAlign = useRef<Set<string> | null>(null);
   if (jobs && knownEditIds === null) {
     setKnownEditIds(
@@ -153,13 +198,20 @@ export function SectionEditor({
   });
 
   const busy = editMutation.isPending || held.busy || !!active || alignMutation.isPending || !!alignJob;
-  const canEdit = durationS != null && durationS > 0 && !busy;
+  const canEdit = durationS != null && durationS > 0 && !busy && !hostedId;
+  const guessedLines = sections.flatMap((section) => section.lines ?? []).some((line) => line.estimated);
   const timingNote =
-    timeline.source === "aligned"
-      ? "Cuts follow the timed vocal."
-      : timeline.source === "mock"
-        ? "These times are a rough estimate, not a real alignment."
-        : "Cuts are estimated from the lyric tags until you time the lyrics.";
+    timeline.source === "mock"
+      ? "These times are a rough estimate, not a real alignment."
+      : timeline.source === "estimated"
+        ? timings
+          ? "The lyrics have changed too much since they were timed, so cuts are estimated from the lyric tags."
+          : "Cuts are estimated from the lyric tags until you time the lyrics."
+        : sections.some((section) => section.place !== "heard")
+          ? "Cuts follow the timed vocal only in sections where a line was heard. The others say how they are placed."
+          : guessedLines
+            ? "Cuts follow the timed vocal, except at lines marked “estimated”: those were not heard clearly, so their times are a guess between the lines around them."
+            : "Cuts follow the timed vocal.";
   const freshEdit =
     finished && knownEditIds && !knownEditIds.has(finished.id) && dismissedEdit !== finished.id
       ? finished
@@ -184,6 +236,11 @@ export function SectionEditor({
           </Button>
           <p className="text-xs text-muted-foreground">These lyric edits are not saved yet.</p>
         </div>
+      ) : null}
+      {hostedId ? (
+        <p className="mt-3 text-sm" role="status" data-testid="hosted-edit-note">
+          {needsLocalEngine("Changing a section or making a song longer", hostedId)}
+        </p>
       ) : null}
       {durationS == null ? (
         <p className="mt-3 text-sm text-destructive" role="status">
@@ -223,9 +280,14 @@ export function SectionEditor({
       </div>
       <details className="mt-2 text-sm text-muted-foreground">
         <summary className="cursor-pointer">If timing is not set up</summary>
-        <p className="mt-1">{ALIGNER_SETUP}</p>
+        <p className="mt-1 break-words">{setupHint(health?.setupCommand)}</p>
       </details>
       {alignJob ? <EditProgress job={alignJob} /> : null}
+      {newestAlign?.status === "failed" ? (
+        <p className="mt-3 text-sm" role="status" data-testid="align-failed">
+          {newestAlign.error}
+        </p>
+      ) : null}
       {active ? <EditProgress job={active} /> : null}
       {freshEdit?.result && "demoUnchanged" in freshEdit.result && freshEdit.result.demoUnchanged ? (
         <p className="mt-3 flex flex-wrap items-center gap-2 text-sm" role="status">
@@ -249,9 +311,13 @@ export function SectionEditor({
         </p>
       ) : null}
 
+      <div className="mt-3 empty:hidden">
+        <ShortDiskWarning need="song" button="Regenerate" />
+      </div>
       <ol className="mt-4 flex flex-col gap-3">
         {sections.map((section) => (
-          <li key={`${section.index}-${section.label}`} className="rounded-lg border p-3">
+          // By place alone: a renamed tag must not take the box away from under the cursor.
+          <li key={section.index} className="rounded-lg border p-3" data-testid={`section-${section.index}-card`}>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <p className="text-sm font-medium">{section.label}</p>
               <p className="text-xs tabular-nums text-muted-foreground">
@@ -263,45 +329,59 @@ export function SectionEditor({
                 No [verse] / [chorus] tags yet, so this rewrites the middle and keeps the intro and ending.
               </p>
             ) : null}
-            {timeline.source === "mock" ? (
+            {PLACE_NOTES[section.place] ? (
+              <p className="mt-1 text-xs text-muted-foreground" data-testid="section-place">
+                {PLACE_NOTES[section.place]}
+              </p>
+            ) : null}
+            {timeline.source === "mock" || section.lines?.some((line) => line.estimated) ? (
               <p id={`estimate-${section.index}`} className="sr-only">
                 These word times are estimates, not measured.
               </p>
             ) : null}
+            {section.lines && wordsChanged(section) ? (
+              <p className="mt-2 text-xs text-muted-foreground" data-testid="sung-now">
+                Sung here in the recording now:
+              </p>
+            ) : null}
             {section.lines && section.lines.length > 0 ? (
               <ul className="mt-2 flex flex-col gap-1" dir="auto">
-                {(showAllLines ? section.lines : section.lines.slice(0, 6)).map((line) => (
-                  <li key={`${line.startS}-${line.text}`} className="text-xs text-muted-foreground" dir="auto">
-                    <span className="tabular-nums">{formatTime(line.startS)}</span>
-                    <span className="ms-2 text-foreground">{line.text}</span>
-                    {line.words.length > 1 ? (
-                      <span
-                        className="mt-1 flex flex-wrap gap-1"
-                        dir="auto"
-                        aria-describedby={timeline.source === "mock" ? `estimate-${section.index}` : undefined}
-                      >
-                        {line.words.map((word, wordIndex) => (
-                          <span
-                            key={`${word.startS}-${wordIndex}`}
-                            dir="auto"
-                            className={
-                              timeline.source === "mock"
-                                ? "rounded border border-dashed border-muted-foreground/60 px-1.5 py-0.5"
-                                : "rounded bg-muted px-1.5 py-0.5"
-                            }
-                            title={
-                              timeline.source === "mock"
-                                ? "Estimate, not a measured time"
-                                : `${formatTime(word.startS)}–${formatTime(word.endS)}`
-                            }
-                          >
-                            {word.text}
-                          </span>
-                        ))}
-                      </span>
-                    ) : null}
-                  </li>
-                ))}
+                {(showAllLines ? section.lines : section.lines.slice(0, 6)).map((line, lineIndex) => {
+                  const guess = timeline.source === "mock" || line.estimated === true;
+                  return (
+                    <li key={`${lineIndex}-${line.text}`} className="text-xs text-muted-foreground" dir="auto">
+                      <span className="tabular-nums">{formatTime(line.startS)}</span>
+                      {line.estimated ? <span className="ms-2 italic" data-testid="line-estimated">estimated</span> : null}
+                      <span className="ms-2 text-foreground">{line.text}</span>
+                      {line.words.length > 1 ? (
+                        <span
+                          className="mt-1 flex flex-wrap gap-1"
+                          dir="auto"
+                          aria-describedby={guess ? `estimate-${section.index}` : undefined}
+                        >
+                          {line.words.map((word, wordIndex) => (
+                            <span
+                              key={`${word.startS}-${wordIndex}`}
+                              dir="auto"
+                              className={
+                                guess
+                                  ? "rounded border border-dashed border-muted-foreground/60 px-1.5 py-0.5"
+                                  : "rounded bg-muted px-1.5 py-0.5"
+                              }
+                              title={
+                                guess
+                                  ? "Estimate, not a measured time"
+                                  : `${formatTime(word.startS)}–${formatTime(word.endS)}`
+                              }
+                            >
+                              {word.text}
+                            </span>
+                          ))}
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
             {section.lines && section.lines.length > 6 ? (
@@ -330,11 +410,11 @@ export function SectionEditor({
             </Label>
             <Textarea
               id={`section-${section.index}`}
-              value={section.body}
+              value={typing?.index === section.index ? typing.text : (piecesAt(lyrics, section.index)?.body ?? section.body)}
               rows={4}
               className="mt-1 font-mono text-sm"
               dir="auto"
-              onChange={(e) => onLyricsChange(replaceSectionBody(lyrics, section.index, e.target.value))}
+              onChange={(e) => typeInSection(section.index, e.target.value)}
             />
             <Button
               className="mt-2"
@@ -348,10 +428,10 @@ export function SectionEditor({
                   .run(`repaint-${section.index}`, (key) =>
                     editMutation.mutateAsync({
                       action: "repaint",
-                      lyrics,
+                      lyrics: tidyLyrics(lyrics),
                       startS: section.startS,
                       endS: section.endS,
-                      sectionLabel: section.label,
+                      sectionLabel: section.label.slice(0, 40),
                       vocalLanguage: language,
                       idempotencyKey: key,
                     }),
@@ -368,24 +448,40 @@ export function SectionEditor({
       <div className="mt-5 border-t pt-4" data-testid="extend-panel">
         <h3 className="text-sm font-medium">Make it longer</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Add 15 or 30 more seconds onto the end.
+          Add 15 or 30 more seconds onto the end. This takes longer than a new song, because a second music model has to be
+          loaded first.
         </p>
+        {hostedId ? null : health?.shortDisk ? (
+          <p className="mt-1 text-sm text-muted-foreground" data-testid="extend-needs">
+            On one Mac with {TESTED_MAC_GB} GB of memory and a slow external disk, 15 more seconds took 7 minutes right after a
+            start, and for a while {LONGER_DISK_GB} GB of the startup disk. Another try began with 41 GB free there and was
+            stopped, because that disk was filling up. So keep {LONGER_ROOM_GB} GB free.
+          </p>
+        ) : (
+          <p className="mt-1 text-sm text-muted-foreground" data-testid="extend-needs">
+            It can take several minutes, and it needs free space on the startup disk.
+          </p>
+        )}
         <details className="mt-2 text-sm text-muted-foreground">
           <summary className="cursor-pointer">How it works</summary>
           <p className="mt-1">
-            This uses a larger model, then switches back. It is slower than making a new song. If the
+            This uses another model of the same size, then switches back. If the
             new file is not longer, nothing is saved.
           </p>
+          {hostedId || health?.shortDisk ? null : (
+            <p className="mt-1" data-testid="extend-measured">
+              On one Mac with {TESTED_MAC_GB} GB of memory and a slow external disk, 15 more seconds took 7 minutes right after
+              a start, and for a while {LONGER_DISK_GB} GB of the startup disk. On such a Mac, keep {LONGER_ROOM_GB} GB
+              free.
+            </p>
+          )}
         </details>
-        {health && !baseReady ? (
+        {health && !baseReady && !hostedId ? (
           <div className="mt-2 text-sm" role="status">
-            <p>Making it longer needs an extra download. Ask whoever set up Wavesmith to finish setup.</p>
+            <p>Making it longer needs an extra download. Running the installer again gets it.</p>
             <details className="mt-1 text-muted-foreground">
-              <summary className="cursor-pointer">Setup command</summary>
-              <p className="mt-1">
-                {health.extend?.hint ??
-                  "Run ./scripts/setup.sh, or from the engine folder: uv run acestep-download -m acestep-v15-base."}
-              </p>
+              <summary className="cursor-pointer">How to finish setup</summary>
+              <p className="mt-1 break-words">{health.extend?.hint ?? setupHint(health.setupCommand)}</p>
             </details>
           </div>
         ) : null}
@@ -416,14 +512,16 @@ export function SectionEditor({
             dir="auto"
             className="mt-1 font-mono text-sm"
           />
+          <div className="mt-3 empty:hidden">
+            <ShortDiskWarning need="longer" button="Make it longer" />
+          </div>
           <Button
             className="mt-2"
             size="sm"
             data-testid="extend-song"
             disabled={!canEdit || !baseReady}
             onClick={() => {
-              const extra = extendText.trim();
-              const next = lyrics.trim() && extra ? `${lyrics.trim()}\n${extra}` : lyrics.trim() || extra;
+              const next = [tidyLyrics(lyrics), tidyLyrics(extendText)].filter(Boolean).join("\n");
               void held
                 .run("extend", (key) =>
                   editMutation.mutateAsync({
@@ -456,6 +554,9 @@ function EditProgress({ job }: { job: JobView }) {
           {job.status === "queued" ? `${name} queued…` : (job.stage ?? `${name} running…`)}
         </span>
         <span className="tabular-nums">{pct}%</span>
+      </div>
+      <div className="mt-1.5 flex justify-end empty:hidden">
+        <StopJob job={job} />
       </div>
       <div
         className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted"

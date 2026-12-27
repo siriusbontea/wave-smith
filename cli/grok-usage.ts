@@ -22,7 +22,7 @@ export interface GrokUsageEntry {
 const MAX_ENTRIES = 400;
 
 function usageFile(dataDir: string): string {
-  return path.join(dataDir, "grok-subscription-usage.json");
+  return path.join(/*turbopackIgnore: true*/ dataDir, "grok-subscription-usage.json");
 }
 
 function isEntry(value: unknown): value is GrokUsageEntry {
@@ -33,7 +33,7 @@ function isEntry(value: unknown): value is GrokUsageEntry {
 
 export function readGrokUsageEntries(dataDir: string): GrokUsageEntry[] {
   try {
-    const body = JSON.parse(fs.readFileSync(usageFile(dataDir), "utf8")) as { entries?: unknown };
+    const body = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ usageFile(dataDir), "utf8")) as { entries?: unknown };
     if (!Array.isArray(body.entries)) return [];
     return body.entries.filter(isEntry);
   } catch {
@@ -43,7 +43,7 @@ export function readGrokUsageEntries(dataDir: string): GrokUsageEntry[] {
 
 function withUsageTransaction(dataDir: string, fn: () => void): void {
   fs.mkdirSync(dataDir, { recursive: true });
-  const lockPath = path.join(dataDir, "grok-subscription-usage.lock.sqlite");
+  const lockPath = path.join(/*turbopackIgnore: true*/ dataDir, "grok-subscription-usage.lock.sqlite");
   const db = new Database(lockPath);
   try {
     fs.chmodSync(lockPath, 0o600);
@@ -78,7 +78,7 @@ export function recordGrokUsageFile(
     const kept = entries.slice(-MAX_ENTRIES);
     const file = usageFile(dataDir);
     const tmp = path.join(
-      dataDir,
+      /*turbopackIgnore: true*/ dataDir,
       `.grok-usage-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`,
     );
     let renamed = false;

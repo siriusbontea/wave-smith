@@ -3,9 +3,14 @@
  * mirror docs/ENGINE_NOTES.md §3 exactly (envelope, JSON-encoded result string,
  * status ints, rich cache shape vs slim store shape, no-error failures).
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AceStepClient } from "@/lib/engine/acestep";
-import { EngineLmUnavailableError, stripLmArtifacts } from "@/lib/engine/types";
+import { BOOT_LIMIT_MS, engineBooting } from "@/lib/engine/booting";
+import { ENGINE_LOAD_TOO_SLOW, EngineLmUnavailableError, stripLmArtifacts } from "@/lib/engine/types";
+
+/** Loading models has a request of its own (tests/patient-fetch.test.ts). Here it goes to the same stand-in as the rest. */
+vi.mock("@/lib/engine/patient-fetch", () => ({ patientFetch: (url: string, init: RequestInit) => fetch(url, init) }));
 
 const BASE = "http://127.0.0.1:9999";
 
@@ -23,6 +28,17 @@ function stubFetchOnce(body: unknown, init: { status?: number } = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("loading models", () => {
+  it("says it took too long to load, and what to do, when the engine does not answer in time", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("The operation was aborted due to timeout", "TimeoutError")));
+    const client = new AceStepClient(BASE);
+    for (const load of [client.warmUp(), client.useDitModel("acestep-v15-base")]) {
+      await expect(load).rejects.toThrow(ENGINE_LOAD_TOO_SLOW);
+    }
+    expect(ENGINE_LOAD_TOO_SLOW).toMatch(/^The music engine took too long to load its models.*type wavesmith stop, then wavesmith start/);
+  });
 });
 
 describe("AceStepClient.getTask", () => {
@@ -411,6 +427,48 @@ describe("AceStepClient.health", () => {
     const client = new AceStepClient(BASE);
     const h = await client.health();
     expect(h.state).toBe("starting");
+  });
+});
+
+describe("an engine that was started and is not up yet", () => {
+  const ENGINE = "http://127.0.0.1:8001";
+  const ANSWERED = Symbol.for("wavesmith.engineAnswered");
+  const shared = globalThis as { [ANSWERED]?: boolean };
+  const refused = () => vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("fetch failed")));
+  beforeEach(() => {
+    delete shared[ANSWERED];
+  });
+  afterEach(() => {
+    delete shared[ANSWERED];
+    vi.unstubAllEnvs();
+  });
+
+  it("is starting, not offline, while its program lives", async () => {
+    refused();
+    vi.stubEnv("WAVESMITH_ENGINE_PID", String(process.pid));
+    expect(await new AceStepClient(ENGINE).health()).toMatchObject({ state: "starting", booting: true, loadedModel: null });
+  });
+
+  it("is offline when its program has ended, or nobody started one", async () => {
+    refused();
+    const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+    for (const pid of [String(ended), "", "0", "1", "-1", "x"]) {
+      vi.stubEnv("WAVESMITH_ENGINE_PID", pid);
+      const health = await new AceStepClient(ENGINE).health();
+      expect(health.state, pid).toBe("offline");
+      expect(health.booting, pid).toBeUndefined();
+    }
+  });
+
+  it("is offline when it answered before, needs too long, or is at another address", async () => {
+    vi.stubEnv("WAVESMITH_ENGINE_PID", String(process.pid));
+    expect(engineBooting(ENGINE, BOOT_LIMIT_MS - 1)).toBe(true);
+    expect(engineBooting(ENGINE, BOOT_LIMIT_MS + 1)).toBe(false);
+    expect(engineBooting(BASE, 0)).toBe(false);
+    stubFetchOnce(envelope({ models_initialized: false, loaded_model: "acestep-v15-turbo" }));
+    await new AceStepClient(ENGINE).health();
+    refused();
+    expect((await new AceStepClient(ENGINE).health()).state).toBe("offline");
   });
 });
 

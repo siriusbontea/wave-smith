@@ -8,6 +8,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 import { getSong, songAudioAbsPath } from "@/lib/songs/queries";
+import { textFor } from "@/lib/phone/hide-folders";
 import { ensureMp3, safeFilename } from "@/lib/audio/ffmpeg";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +36,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       contentType = "audio/mpeg";
     } catch (err) {
       return NextResponse.json(
-        { error: err instanceof Error ? err.message : "MP3 encode failed" },
+        { error: textFor(req, err instanceof Error ? err.message : "MP3 encode failed") },
         { status: 500 },
       );
     }

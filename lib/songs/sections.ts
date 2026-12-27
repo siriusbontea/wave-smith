@@ -2,12 +2,17 @@
  * lib/songs/sections.ts — lyric structure → a section timeline.
  *
  * ACE-Step's REST API does not return LRC (ENGINE_NOTES §7). When a local
- * alignment is stored, section cuts use those line times. Otherwise boundaries
- * are estimated: split on [verse]/[chorus]/… tags (or "Verse 1:" labels) and
- * share the song duration by line count. A song with no tags becomes one
- * "Middle" window so a regenerate still leaves the intro and ending untouched.
+ * alignment is stored, a section is cut where its lines were sung. Otherwise
+ * boundaries are estimated: split on [verse]/[chorus]/… tags (or "Verse 1:"
+ * labels) and share the song duration by line count. A song with no tags becomes
+ * one "Middle" window so a regenerate still leaves the intro and ending untouched.
+ *
+ * The times belong to the words that were timed, and those are what the recording
+ * has. So a section keeps its window while its words are rewritten. When sections
+ * were added, removed or moved, it keeps it only if it can be told which part of
+ * the recording it is; otherwise it says so and gets the estimate (sungAt).
  */
-import type { LineTiming, LyricTimings } from "@/lib/lyrics/timings";
+import { areTimedLyrics, normalizeLine, singableLines, type LineTiming, type LyricTimings } from "@/lib/lyrics/timings";
 
 export interface LyricSection {
   index: number;
@@ -21,8 +26,22 @@ export interface LyricSection {
   endS: number;
   /** True when the song had no structure tags and we invented a middle window. */
   synthetic: boolean;
-  /** Sung lines inside this section, present when timings were applied. */
+  /** What is sung in this window in the recording. Present when timings were applied. */
   lines?: LineTiming[];
+}
+
+/**
+ * Where a section's window comes from:
+ *   heard      its timed lines, at least one of them heard
+ *   unheard    its timed lines, none of them heard: a guess between its neighbours
+ *   no-words   the lyric tags, because nothing was sung here to be timed
+ *   not-found  the lyric tags, because it can't be told where it is in the recording
+ *   tags       the lyric tags, because the song has no usable times
+ */
+export type SectionPlace = "heard" | "unheard" | "no-words" | "not-found" | "tags";
+
+export interface PlacedSection extends LyricSection {
+  place: SectionPlace;
 }
 
 export type SectionTimingSource = "aligned" | "mock" | "estimated";
@@ -113,15 +132,47 @@ export function parseLyricSections(lyrics: string, durationS: number): LyricSect
   }));
 }
 
-/** Swap one section's body and rebuild the lyric text the engine will see. */
+/** The lyrics as three pieces that join to the whole: one section's words, and all around them. */
+export interface SectionPieces {
+  before: string;
+  body: string;
+  after: string;
+}
+
+/** Empty lines around the words belong to the pieces around them, so they survive a rewrite. */
+export function piecesAt(lyrics: string, index: number): SectionPieces | null {
+  const lines = lyrics.replace(/\r\n/g, "\n").split("\n");
+  const tags = lines.flatMap((line, at) => (TAG_LINE.test(line) ? [at] : []));
+  if (tags.length === 0) return index === 0 ? { before: "", body: lines.join("\n"), after: "" } : null;
+  const tag = tags[index];
+  if (tag === undefined) return null;
+  let start = tag + 1;
+  let end = tags[index + 1] ?? lines.length;
+  while (start < end && !lines[start]!.trim()) start += 1;
+  while (end > start && !lines[end - 1]!.trim()) end -= 1;
+  if (start === end) start = end = tag + 1;
+  return {
+    before: `${lines.slice(0, start).join("\n")}\n`,
+    body: lines.slice(start, end).join("\n"),
+    after: end < lines.length ? `\n${lines.slice(end).join("\n")}` : "",
+  };
+}
+
+/**
+ * Swap one section's words, and leave everything else as it is. Nothing is trimmed:
+ * this runs on every key, and a space at the end is the start of the next word.
+ */
 export function replaceSectionBody(lyrics: string, index: number, body: string): string {
-  const sections = parseLyricSections(lyrics, 1);
-  const target = sections[index];
-  if (!target) return lyrics;
-  if (target.synthetic) return body.trim();
-  const next = sections.map((s, i) => (i === index ? { ...s, body: body.trim() } : s));
-  return next
-    .map((s) => (s.tag ? `${s.tag}\n${s.body}`.trimEnd() : s.body))
+  const pieces = piecesAt(lyrics, index);
+  return pieces ? pieces.before + body + pieces.after : lyrics;
+}
+
+/** For saving and sending, never while someone types. */
+export function tidyLyrics(lyrics: string): string {
+  return lyrics
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
     .join("\n")
     .trim();
 }
@@ -163,96 +214,171 @@ export function extendWindow(durationS: number, extendS: number): EditWindow | {
   };
 }
 
-function sungLines(body: string): string[] {
-  return body
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !TAG_LINE.test(line));
+/** Part of the list of timed lines: from, up to but not including to. */
+interface Span {
+  from: number;
+  to: number;
 }
 
-function normalizeLine(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
+interface Part extends Partial<Span> {
+  tag: string;
+  /** Its words, line by line, as they are compared. */
+  lines: string[];
+}
+
+const partsOf = (lyrics: string): Part[] =>
+  parseLyricSections(lyrics, 1).map(({ tag, body }) => ({ tag, lines: singableLines(body).map(normalizeLine) }));
+const sameWords = (a: Part, b: Part) => a.lines.length > 0 && a.lines.join("\n") === b.lines.join("\n");
+
+/** The sections that were timed, each with its lines. Null when the times do not fit those lyrics. */
+function timedParts(timedLyrics: string, timedCount: number): Array<Part & Span> | null {
+  const parts = partsOf(timedLyrics);
+  const inParts = parts.reduce((sum, part) => sum + part.lines.length, 0);
+  // Words before the first tag are timed too, but they are no section.
+  const all = singableLines(timedLyrics).length;
+  if (inParts === 0 || (timedCount !== all && timedCount !== inParts)) return null;
+  let from = timedCount - inParts;
+  return parts.map((part) => {
+    const span = { from, to: from + part.lines.length };
+    from = span.to;
+    return { ...part, ...span };
+  });
+}
+
+/** The same sections in the same order, with other words or another name for one of them. */
+function sameStructure(then: Part[], now: Part[]): boolean {
+  if (then.length !== now.length) return false;
+  const moved = now.some((part, i) => {
+    if (sameWords(part, then[i]!)) return false;
+    // Words of another section that no longer stand there. A copy of a chorus is no move.
+    return then.some((other, j) => j !== i && sameWords(part, other) && !sameWords(now[j]!, other));
+  });
+  const renamed = now.filter((part, i) => part.tag !== then[i]!.tag);
+  return !moved && (renamed.length < 2 || now.every((part, i) => part.tag === then[i]!.tag || sameWords(part, then[i]!)));
 }
 
 /**
- * Prefer stored line times for section cuts. Falls back to tag estimates when
- * the timings are missing or no longer line up with the lyric text.
+ * Finds sections by their unchanged words, in the order of the song, so that as many
+ * lines as possible are found. A section with more than one possible place, such as
+ * one of two equal choruses when the other was removed, is not found.
+ */
+function findByWords(now: Part[], timed: string[]): Array<Span | null> {
+  const fits = (part: Part, at: number) =>
+    part.lines.length > 0 && at + part.lines.length <= timed.length && part.lines.every((line, i) => line === timed[at + i]);
+  const table = () => Array.from({ length: now.length + 1 }, () => new Array<number>(timed.length + 1).fill(0));
+  // The most lines found with the sections before i in the lines before at, and with the rest.
+  const until = table();
+  const rest = table();
+  now.forEach((part, i) => {
+    for (let at = 0; at <= timed.length; at += 1) {
+      const start = at - part.lines.length;
+      until[i + 1]![at] = Math.max(
+        until[i]![at]!,
+        at > 0 ? until[i + 1]![at - 1]! : 0,
+        start >= 0 && fits(part, start) ? until[i]![start]! + part.lines.length : 0,
+      );
+    }
+  });
+  for (let i = now.length - 1; i >= 0; i -= 1) {
+    const part = now[i]!;
+    for (let at = timed.length; at >= 0; at -= 1) {
+      rest[i]![at] = Math.max(
+        rest[i + 1]![at]!,
+        at < timed.length ? rest[i]![at + 1]! : 0,
+        fits(part, at) ? rest[i + 1]![at + part.lines.length]! + part.lines.length : 0,
+      );
+    }
+  }
+  const best = rest[0]![0]!;
+  return now.map((part, i) => {
+    const places: number[] = [];
+    for (let at = 0; at <= timed.length; at += 1) {
+      if (until[i]![at]! + rest[i + 1]![at]! === best) return null; // as good without this section
+      if (fits(part, at) && until[i]![at]! + part.lines.length + rest[i + 1]![at + part.lines.length]! === best) places.push(at);
+    }
+    return places.length === 1 ? { from: places[0]!, to: places[0]! + part.lines.length } : null;
+  });
+}
+
+/**
+ * Which timed lines each section of the lyrics on the page stands for. Null: not known. Empty: nothing is sung there.
+ * `timedLyrics` is null when it is not known which lyrics were timed. Then only the words of the timed lines count.
+ */
+function sungAt(lyrics: string, timedLyrics: string | null, timed: LineTiming[]): Array<Span | null> {
+  const now = partsOf(lyrics);
+  const then = timedLyrics === null ? null : timedParts(timedLyrics, timed.length);
+  if (then && sameStructure(then, now)) return then.map(({ from, to }) => ({ from, to }));
+
+  const found = findByWords(now, timed.map((line) => normalizeLine(line.text)));
+  if (!then) return found;
+  // What was changed as well lies between two sections that were found.
+  const spans = [...found];
+  for (let i = 0; i < now.length; ) {
+    let next = i;
+    while (next < now.length && !found[next]) next += 1;
+    const open = now.slice(i, next);
+    const left = found[i - 1]?.to ?? 0;
+    const right = found[next]?.from ?? timed.length;
+    if (open.length === 0) {
+      // Shortened, with nothing new beside it: it still stands for the whole section.
+      const own = found[i]!;
+      const whole = then.find((part) => part.from <= own.from && own.to <= part.to);
+      const alone = whole && (found[i - 1] !== null || i === 0) && (found[i + 1] !== null || i + 1 === now.length) && left <= whole.from && (found[i + 1]?.from ?? timed.length) >= whole.to;
+      if (alone) spans[i] = { from: whole.from, to: whole.to };
+      i += 1;
+      continue;
+    }
+    const free = then.filter((part) => part.from >= left && part.to <= right && part.to > part.from);
+    const only = <T extends Part>(list: T[], tag: string) => {
+      const same = list.filter((part) => part.tag === tag);
+      return same.length === 1 ? same[0]! : null;
+    };
+    const pairs = open.map((part) =>
+      open.length === 1 && free.length === 1 ? free[0]! : only(open, part.tag) ? only(free, part.tag) : null,
+    );
+    const order = pairs.filter((part) => part !== null).map((part) => part.from);
+    if (order.every((from, k) => k === 0 || from > order[k - 1]!)) {
+      pairs.forEach((part, k) => {
+        if (part) spans[i + k] = { from: part.from, to: part.to };
+      });
+    }
+    i = next;
+  }
+  return spans;
+}
+
+/**
+ * The sections of the lyrics on the page, cut where they are sung in the recording.
+ * An earlier version stored no lyrics with the times. Then the saved lyrics of the song
+ * stand for them, but only when their lines are the timed ones.
  */
 export function sectionsForTimeline(
   lyrics: string,
   durationS: number,
   timings: LyricTimings | null,
-): { sections: LyricSection[]; source: SectionTimingSource } {
+  savedLyrics: string = lyrics,
+): { sections: PlacedSection[]; source: SectionTimingSource } {
   const estimated = parseLyricSections(lyrics, durationS);
-  if (!timings || timings.lines.length === 0) {
-    return { sections: estimated, source: "estimated" };
+  const timedLyrics = timings?.lyrics ?? (timings && areTimedLyrics(savedLyrics, timings.lines) ? savedLyrics : null);
+  const spans = timings ? sungAt(lyrics, timedLyrics, timings.lines) : [];
+  if (!timings || !spans.some((span) => span && span.to > span.from)) {
+    return { sections: estimated.map((section) => ({ ...section, place: "tags" })), source: "estimated" };
   }
-  // Same lines the estimator kept. A preamble before the first tag is not its own section.
-  const expected = estimated.flatMap((section) => sungLines(section.body));
-  if (expected.length === 0) return { sections: estimated, source: "estimated" };
-
-  const paired = pairLines(expected, timings.lines);
-  if (paired.filter(Boolean).length < Math.ceil(expected.length / 2)) {
-    return { sections: estimated, source: "estimated" };
-  }
-
-  if (estimated.length === 1 && estimated[0]!.synthetic) {
-    const used = paired.filter((line): line is LineTiming => line != null);
-    const startS = used[0]!.startS;
-    const endS = Math.max(startS + 1, used[used.length - 1]!.endS);
-    return {
-      source: timings.source,
-      sections: [
-        {
-          ...estimated[0]!,
-          startS: roundTenth(startS),
-          endS: roundTenth(Math.min(endS, durationS > 0 ? durationS : endS)),
-          lines: used,
-        },
-      ],
-    };
-  }
-
-  let cursor = 0;
-  const sections = estimated.map((section) => {
-    const count = sungLines(section.body).length;
-    const slice = paired.slice(cursor, cursor + count);
-    cursor += count;
-    const used = slice.filter((line): line is LineTiming => line != null);
-    if (used.length === 0) return section;
-    const startS = used[0]!.startS;
-    const endS = Math.max(startS + 0.5, used[used.length - 1]!.endS);
+  const sections = estimated.map((section, i): PlacedSection => {
+    const span = spans[i];
+    const lines = span ? timings.lines.slice(span.from, span.to) : [];
+    if (lines.length === 0) {
+      return { ...section, place: span || singableLines(section.body).length === 0 ? "no-words" : "not-found" };
+    }
+    const startS = lines[0]!.startS;
+    const endS = Math.max(startS + (section.synthetic ? 1 : 0.5), lines.at(-1)!.endS);
     return {
       ...section,
       startS: roundTenth(startS),
-      endS: roundTenth(endS),
-      lines: used,
+      endS: roundTenth(section.synthetic && durationS > 0 ? Math.min(endS, durationS) : endS),
+      lines,
+      place: lines.some((line) => !line.estimated) ? "heard" : "unheard",
     };
   });
   return { sections, source: timings.source };
-}
-
-/** Zip by index when the line counts match; otherwise match normalized text in order. */
-function pairLines(expected: string[], timed: LineTiming[]): Array<LineTiming | null> {
-  if (expected.length === timed.length) return timed.slice();
-  const out: Array<LineTiming | null> = [];
-  let j = 0;
-  for (const line of expected) {
-    const want = normalizeLine(line);
-    let found: LineTiming | null = null;
-    while (j < timed.length) {
-      const candidate = timed[j]!;
-      j += 1;
-      if (normalizeLine(candidate.text) === want) {
-        found = candidate;
-        break;
-      }
-    }
-    out.push(found);
-  }
-  return out;
 }

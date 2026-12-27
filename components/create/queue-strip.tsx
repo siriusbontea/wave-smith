@@ -4,7 +4,9 @@
  * Polls GET /api/jobs at 1 s while any job is active, 5 s otherwise (spec §3:
  * polling, not SSE). Shows queued position, running progress + stage, and
  * terminal results. Fires a toast exactly once per completion by tracking
- * which terminal job ids have already been announced.
+ * which terminal job ids have already been announced. A job can be stopped here
+ * when its engine allows it, and a hosted forge that saved fewer songs than were asked
+ * for reads as a warning: neither done nor failed.
  */
 "use client";
 
@@ -12,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { StopJob } from "@/components/stop-job";
 import { fetchJobs, type JobView } from "@/lib/client/api";
 
 const HIDDEN_JOBS_KEY = "wavesmith.hiddenJobs";
@@ -44,6 +47,19 @@ function rememberHidden(ids: string[]): void {
 }
 
 const ACTIVE = new Set(["queued", "running"]);
+
+/** Why a hosted forge saved only some of its songs. */
+function shortfall(job: JobView): string | null {
+  const { result } = job;
+  if (job.status !== "succeeded" || !result || !("songIds" in result) || result.demoUnchanged) return null;
+  return result.message ?? null;
+}
+
+/** Something to know about a job that went well. */
+function noteOf(job: JobView): string | null {
+  const { result } = job;
+  return job.status === "succeeded" && result && "songIds" in result ? (result.note ?? null) : null;
+}
 
 export function QueueStrip() {
   const { data: jobs } = useQuery({
@@ -87,7 +103,11 @@ export function QueueStrip() {
           const openHref = job.result.songIds[0]
             ? `/library/${job.result.songIds[0]}`
             : "/library";
-          toast.success(job.editKind ? `Saved a new ${noun}` : `Forged ${count} ${noun}`, {
+          const missing = shortfall(job);
+          const title = job.editKind ? `Saved a new ${noun}` : `Forged ${count} ${noun}`;
+          const show = missing ? toast.warning : toast.success;
+          show(missing ? "Only some songs were made" : title, {
+            description: missing ?? noteOf(job) ?? undefined,
             action: {
               label: "Open",
               onClick: () => {
@@ -148,6 +168,7 @@ export function QueueStrip() {
 
 function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number }) {
   const pct = Math.round((job.progress ?? 0) * 100);
+  const missing = shortfall(job);
   return (
     <div
       data-testid={`job-${job.status}`}
@@ -157,29 +178,37 @@ function JobRow({ job, queuePosition }: { job: JobView; queuePosition: number })
         {job.label ?? "Job"}
       </p>
       {job.status === "queued" && (
-        <span className="text-muted-foreground">Queued (position {queuePosition})…</span>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-muted-foreground">Queued (position {queuePosition})…</span>
+          <StopJob job={job} />
+        </div>
       )}
       {job.status === "running" && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-4">
-            <span className="truncate text-muted-foreground">{job.stage ?? "Working…"}</span>
+            <span className="min-w-0 text-muted-foreground">{job.stage ?? "Working…"}</span>
             <span className="tabular-nums">{pct}%</span>
           </div>
           <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar"
             aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
             <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
           </div>
+          <div className="flex justify-end empty:hidden">
+            <StopJob job={job} />
+          </div>
         </div>
       )}
       {job.status === "succeeded" && job.type === "generate" && job.result && "songIds" in job.result && (
-        <span>
-          Done — {job.result.songIds.length}{" "}
-          {job.result.songIds.length === 1 ? "take" : "takes"}.{" "}
+        <span className={missing ? "text-amber-700 dark:text-amber-400" : undefined} data-testid={missing ? "job-partial" : undefined}>
+          {"demoUnchanged" in job.result && job.result.demoUnchanged
+            ? "Done. Demo mode does not change the audio, so nothing new was saved."
+            : missing ?? `Done — ${job.result.songIds.length} ${job.result.songIds.length === 1 ? "take" : "takes"}.`}{" "}
           <Link href="/library" className="underline underline-offset-2">
             Open in Library
           </Link>
         </span>
       )}
+      {noteOf(job) ? <p className="mt-1 text-muted-foreground">{noteOf(job)}</p> : null}
       {job.status === "succeeded" && job.type === "stems" && (
         <span>Parts are ready — open the song to listen.</span>
       )}

@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { demucsAvailable } from "@/lib/audio/demucs";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 import { getSong } from "@/lib/songs/queries";
 import { getQueue } from "@/lib/queue";
 
@@ -21,8 +22,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!demucsAvailable()) {
     return NextResponse.json(
       {
-        error:
-          "The tool that splits a song into parts is not installed yet. Ask whoever set up Wavesmith to finish setup.",
+        error: `The tool that splits a song into parts is not installed yet. ${RUN_INSTALLER_AGAIN}`,
       },
       { status: 503 },
     );

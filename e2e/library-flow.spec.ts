@@ -2,11 +2,12 @@
  * e2e/library-flow.spec.ts — M4 gate: library → play via global mini-player.
  */
 import { expect, test } from "@playwright/test";
-import { dismissTourIfPresent } from "./helpers";
+import { clearFinishedJobs, dismissTourIfPresent } from "./helpers";
 
 test("library play: forge → library card → mini-player plays", async ({ page }) => {
   await page.goto("/");
   await dismissTourIfPresent(page);
+  await clearFinishedJobs(page);
   await page.getByTestId("preset").first().click();
   await page.getByTestId("forge").click();
   await expect(page.getByTestId("job-succeeded")).toBeVisible({ timeout: 15_000 });
@@ -25,6 +26,7 @@ test("library play: forge → library card → mini-player plays", async ({ page
 test("song view opens with waveform and metadata", async ({ page }) => {
   await page.goto("/");
   await dismissTourIfPresent(page);
+  await clearFinishedJobs(page);
   await page.getByTestId("prompt-input").fill("library e2e song");
   await page.getByTestId("forge").click();
   await expect(page.getByTestId("job-succeeded")).toBeVisible({ timeout: 15_000 });
@@ -34,4 +36,12 @@ test("song view opens with waveform and metadata", async ({ page }) => {
   await expect(page.getByTestId("song-view")).toBeVisible();
   await expect(page.getByTestId("waveform")).toBeVisible();
   await expect(page.getByTestId("song-lyrics")).toBeVisible();
+
+  // What to do when a tool is missing is the installer line of the Guide, not one step of it.
+  const { setupCommand } = (await (await page.request.get("/api/health")).json()) as { setupCommand: string };
+  expect(setupCommand).toMatch(/ && \.\/scripts\/install\.sh$/);
+  const hints = page.locator("details p", { hasText: "Then paste this line and press Return: " });
+  await expect(hints).toHaveCount(3);
+  for (const hint of await hints.all()) await expect(hint).toContainText(setupCommand);
+  await expect(page.locator("main")).not.toContainText("setup.sh");
 });

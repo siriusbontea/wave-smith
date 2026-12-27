@@ -13,13 +13,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { env } from "@/lib/env";
+import { RUN_INSTALLER_AGAIN } from "@/lib/setup-hints";
 import { mockTimings, parseAlignerPayload, type LyricTimings } from "@/lib/lyrics/timings";
-import { ALIGNER_SETUP } from "@/lib/setup-hints";
-
-export { ALIGNER_SETUP };
 
 export const ALIGNER_MISSING =
-  "Timing lyrics needs a setup step that is not finished. Ask whoever set up Wavesmith.";
+  `Timing lyrics needs a tool that is not installed. ${RUN_INSTALLER_AGAIN}`;
+
+export const WORDS_NOT_HEARD =
+  "Couldn't hear the words clearly enough to time them, so the times stay as they were. Check the Vocal language. If the song is not split into parts yet, do that first and try again: the tool then listens to the voice alone. A song may also not sing every line.";
 
 export function resolveAlignPython(): string | null {
   const candidates: string[] = [];
@@ -50,10 +51,10 @@ export async function alignLyrics(input: {
   const python = resolveAlignPython();
   if (!python) throw new Error(ALIGNER_MISSING);
   const script = path.resolve("scripts/align_lyrics.py");
-  if (!fs.existsSync(script)) throw new Error("scripts/align_lyrics.py is missing.");
+  if (!fs.existsSync(script)) throw new Error(`${ALIGNER_MISSING} A file of Wavesmith itself is missing (scripts/align_lyrics.py).`);
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-align-"));
-  const lyricsPath = path.join(dir, "lyrics.txt");
+  const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "ws-align-"));
+  const lyricsPath = path.join(/*turbopackIgnore: true*/ dir, "lyrics.txt");
   fs.writeFileSync(lyricsPath, input.lyrics, "utf8");
   try {
     const stdout = await runAligner(python, script, input.audioAbs, lyricsPath, input.language);
@@ -64,9 +65,7 @@ export async function alignLyrics(input: {
       throw new Error("The aligner returned something that was not JSON.");
     }
     const timings = parseAlignerPayload(parsed, input.durationS);
-    if (!timings) {
-      throw new Error("The aligner found no sung words in this audio. Section times stay estimated.");
-    }
+    if (!timings) throw new Error(WORDS_NOT_HEARD);
     return timings;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

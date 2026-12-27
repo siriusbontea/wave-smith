@@ -7,17 +7,24 @@
  * API hit — a restarted server with a queued forge would sit idle until
  * someone opened the UI.
  *
+ * A model download that outlived a crash is ended here as well.
+ *
  * Also opens the phone gateway when that setting was left on. Home Wi-Fi mode
  * does not survive this boot. The Next server itself still binds 127.0.0.1.
  */
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  // First: an update may replace the build at any time.
+  const { noteRunningBuild } = await import("@/lib/setup/running-build");
+  noteRunningBuild();
   const { installPeerStamp } = await import("@/lib/phone/peer-stamp");
   installPeerStamp();
   const { ensureGatewaySecret } = await import("@/lib/phone/secret");
   ensureGatewaySecret();
   const { getQueue } = await import("@/lib/queue");
   getQueue();
+  const { recoverDownloads } = await import("@/lib/setup/downloads");
+  void recoverDownloads().catch((err: unknown) => console.error("[downloads] recovery failed:", err));
   const { beginPhoneProcess } = await import("@/lib/phone/bind");
   beginPhoneProcess();
   const { phoneAccessEnabled } = await import("@/lib/phone/store");

@@ -39,8 +39,10 @@ const SongSchema = z.object({
           startS: z.number(),
           endS: z.number(),
           words: z.array(z.object({ text: z.string(), startS: z.number(), endS: z.number() })),
+          estimated: z.literal(true).optional(),
         }),
       ),
+      lyrics: z.string().optional(),
     })
     .nullable()
     .optional(),

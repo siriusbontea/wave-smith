@@ -11,12 +11,13 @@
  * the JSON; the last complete top-level object is the reply.
  */
 
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { recordGrokUsageFile } from "./grok-usage.ts";
+import { runProgram, startProgram } from "./start-program.ts";
 
 export const STDOUT_CAP_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 120_000;
@@ -43,7 +44,7 @@ const ResultSchema = z
   })
   .passthrough();
 
-export type GrokBuildKind = "missing" | "unauthenticated" | "timeout" | "output" | "protocol" | "exit";
+export type GrokBuildKind = "missing" | "unauthenticated" | "timeout" | "output" | "protocol" | "exit" | "abandoned";
 
 export class GrokBuildError extends Error {
   readonly kind: GrokBuildKind;
@@ -86,10 +87,10 @@ export interface GrokDoctorProbe {
 
 export function grokCandidatePaths(home: string): string[] {
   return [
-    path.join(home, ".grok", "bin", "grok"),
+    path.join(/*turbopackIgnore: true*/ home, ".grok", "bin", "grok"),
     "/opt/homebrew/bin/grok",
     "/usr/local/bin/grok",
-    path.join(home, ".local", "bin", "grok"),
+    path.join(/*turbopackIgnore: true*/ home, ".local", "bin", "grok"),
   ];
 }
 
@@ -116,7 +117,7 @@ function isExecutable(file: string): boolean {
 }
 
 function versionOf(file: string, env: Record<string, string>): string | null {
-  const result = spawnSync(file, ["--version"], {
+  const result = runProgram(file, ["--version"], {
     encoding: "utf8",
     timeout: 8_000,
     shell: false,
@@ -374,9 +375,15 @@ export async function runGrokBuild(input: {
   timeoutMs?: number;
   env?: Record<string, string | undefined>;
   hooks?: GrokRunHooks;
+  /** Aborted when nobody waits for the reply. A run still in line does not start. */
+  signal?: AbortSignal;
 }): Promise<GrokBuildOutput> {
   const sourceEnv = input.env ?? process.env;
   return withSlot(concurrencyLimit(sourceEnv), () => executeGrok(input, sourceEnv));
+}
+
+function abandonedError(): GrokBuildError {
+  return new GrokBuildError("abandoned", "The request was cancelled.");
 }
 
 async function executeGrok(
@@ -388,9 +395,11 @@ async function executeGrok(
     configuredPath?: string;
     timeoutMs?: number;
     hooks?: GrokRunHooks;
+    signal?: AbortSignal;
   },
   sourceEnv: Record<string, string | undefined>,
 ): Promise<GrokBuildOutput> {
+  if (input.signal?.aborted) throw abandonedError();
   const binary = resolveGrokBinary({
     home: input.home,
     configuredPath: input.configuredPath ?? sourceEnv.GROK_BIN,
@@ -409,9 +418,9 @@ async function executeGrok(
     );
   }
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-grok-"));
+  const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "wavesmith-grok-"));
   fs.chmodSync(dir, 0o700);
-  const promptFile = path.join(dir, "prompt.txt");
+  const promptFile = path.join(/*turbopackIgnore: true*/ dir, "prompt.txt");
   let child: ChildProcess | null = null;
   let timedOut = false;
   let tooBig = false;
@@ -425,7 +434,7 @@ async function executeGrok(
     });
     const childEnv = minimalGrokEnv(sourceEnv);
     childEnv.HOME = input.home;
-    const proc = spawn(binary.path, argv, {
+    const proc = startProgram(binary.path, argv, {
       cwd: dir,
       env: childEnv as NodeJS.ProcessEnv,
       shell: false,
@@ -473,6 +482,8 @@ async function executeGrok(
       if (child) killGroup(child);
     }, resolveTimeout(sourceEnv, input.timeoutMs));
     killer.unref();
+    const onAbandoned = () => killGroup(proc);
+    input.signal?.addEventListener("abort", onAbandoned, { once: true });
 
     const code = await new Promise<number | null>((resolve) => {
       proc.on("error", () => {
@@ -486,6 +497,8 @@ async function executeGrok(
     });
     clearTimeout(killer);
     disarmKill(proc);
+    input.signal?.removeEventListener("abort", onAbandoned);
+    if (input.signal?.aborted) throw abandonedError();
 
     const errText = stderrTrimmed
       ? `${stderrHead.toString("utf8")}\n…\n${stderrTail.toString("utf8")}`

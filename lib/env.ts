@@ -66,6 +66,8 @@ const parsed = EnvSchema.parse(rawEnv);
 
 export const env = {
   ...parsed,
+  /** The person set ENGINE_INIT_LM_MODEL. It is then sent as it is, unchecked. */
+  initLmModelIsSet: rawEnv.ENGINE_INIT_LM_MODEL !== undefined,
   /** Absolute DATA_DIR (sqlite + audio paths are derived from this). */
   dataDir: path.resolve(parsed.DATA_DIR),
   /** Absolute path to the sqlite database file. */

@@ -4,6 +4,9 @@
  * the source of truth (covered by tests/routes.test.ts).
  */
 
+import type { MusicEngineSummary } from "@/lib/engine/hosted-catalog";
+import type { ShortDisk } from "@/lib/setup/memory-room";
+
 export interface JobView {
   id: string;
   type: "generate" | "stems" | "midi" | "align";
@@ -14,6 +17,8 @@ export interface JobView {
   progress: number | null;
   stage: string | null;
   error: string | null;
+  /** Stop does something now: it waits, models load for it, or a hosted engine makes it. */
+  canStop?: boolean;
   /** Set at enqueue for stems/midi jobs; set on success for generate jobs. */
   songId: string | null;
   /** Present for midi jobs while queued/running (from job payload). */
@@ -25,7 +30,10 @@ export interface JobView {
         parentSongId?: string;
         editKind?: "repaint" | "extend";
         demoUnchanged?: boolean;
+        /** Demo edits: nothing changed. Hosted engines: fewer songs than asked for, and why. */
         message?: string;
+        /** Songs are fine, but another planning model than the wanted one was loaded. */
+        note?: string;
       }
     | { stemIds: string[]; songId: string }
     | { midiId: string; songId: string; source: string }
@@ -46,19 +54,31 @@ export interface HealthView {
     llmInitialized: boolean;
     loadedModel: string | null;
     loadedLmModel: string | null;
+    /** Its program was started and is not up yet. */
+    booting?: boolean;
+    /** Its files are in the engine folder. It can also run from somewhere else. */
+    installed?: boolean;
   };
+  /** Which engine makes new songs. */
+  musicEngine?: MusicEngineSummary;
   lyrics: { available: boolean; model: string };
   connection?: {
-    mode: "local" | "grok" | "grok-subscription";
+    mode: "local" | "grok" | "grok-subscription" | "service";
     lyricsPolicy: "standard" | "unrestricted";
     grokConfigured: boolean;
     grokKeySource: "env" | "file" | "none";
+    /** The service "Another service (your own key)" would use. */
+    service?: { id: string | null; name: string | null; configured: boolean };
   };
   extend?: {
     model: string;
     ready: boolean;
     hint: string;
   };
+  /** The startup disk may be too full for a song made here. A paired phone gets no figures. */
+  shortDisk?: ShortDisk | null;
+  /** The line that runs the installer again. Null on a paired phone. */
+  setupCommand?: string | null;
   phone?: { enabled: boolean; listening?: boolean };
 }
 
@@ -101,7 +121,9 @@ export interface SongView {
       startS: number;
       endS: number;
       words: Array<{ text: string; startS: number; endS: number }>;
+      estimated?: true;
     }>;
+    lyrics?: string;
   } | null;
   stems?: StemView[];
   midi?: MidiView[];
@@ -129,6 +151,12 @@ export interface SongPatch {
   keyScale?: string | null;
   timeSignature?: "2" | "3" | "4" | "6" | null;
   favorite?: boolean;
+}
+
+/** The hosted engine that makes new songs, or null for the one on this computer. */
+export function hostedEngine(health: HealthView | undefined): { name: string; company: string } | null {
+  const engine = health?.musicEngine;
+  return engine?.name && engine.company ? { name: engine.name, company: engine.company } : null;
 }
 
 /** TanStack Query cancels in-flight polls; treat as benign, not a user error. */
@@ -168,7 +196,7 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
     if (res.status === 404) {
       throw new Error(
         detail ??
-          "Wavesmith API not found — the app server may not be running. Start it with scripts/dev.sh (or pnpm dev).",
+          "Couldn't find that part of Wavesmith. It may not be running properly. On the computer, type wavesmith stop, then wavesmith start. Then reload this page.",
       );
     }
     throw new Error(detail ?? `Request failed (${res.status})`);
@@ -198,6 +226,17 @@ export interface ForgeParams {
   seed?: number;
   vocalLanguage?: string;
   idempotencyKey?: string;
+  /** Settings' test generation. Refused when a company would charge for it. */
+  test?: boolean;
+}
+
+export async function stopJob(id: string): Promise<void> {
+  const res = await request(`/api/jobs/${id}/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  await jsonOrThrow<{ stopping: string }>(res);
 }
 
 export async function forge(params: ForgeParams): Promise<{ jobId: string; merged: boolean }> {
@@ -211,7 +250,9 @@ export async function forge(params: ForgeParams): Promise<{ jobId: string; merge
 
 export interface LyricsResult {
   lyrics: string;
-  source: "grok" | "grok-subscription" | "local";
+  source: "grok" | "grok-subscription" | "service" | "local";
+  /** Its name, when source is "service". */
+  service?: string;
   notice: string | null;
   plan: {
     lyrics: string;
@@ -224,19 +265,53 @@ export interface LyricsResult {
   } | null;
 }
 
-export async function generateLyrics(params: {
-  prompt: string;
-  tags?: string[];
-  explicit?: boolean;
-  language?: string;
-  structureHints?: string;
-}): Promise<LyricsResult> {
+export async function generateLyrics(
+  params: {
+    prompt: string;
+    tags?: string[];
+    explicit?: boolean;
+    language?: string;
+    structureHints?: string;
+  },
+  signal?: AbortSignal,
+): Promise<LyricsResult> {
   const res = await request("/api/lyrics", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
+    signal,
   });
   return jsonOrThrow<LyricsResult>(res);
+}
+
+/** What both small writing jobs answer beside their text (app/api/assist). */
+interface Assisted {
+  source: LyricsResult["source"];
+  notice: string | null;
+}
+
+async function assist<T>(body: Record<string, unknown>, signal: AbortSignal): Promise<T & Assisted> {
+  const res = await request("/api/assist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const answer = await jsonOrThrow<T & Assisted>(res);
+  // A request cut off in the middle of the answer reads as no answer.
+  signal.throwIfAborted();
+  return answer;
+}
+
+export function improveDescription(idea: string, instrumental: boolean, signal: AbortSignal) {
+  return assist<{ description: string }>({ task: "describe", idea: idea.trim().slice(0, 2000), instrumental }, signal);
+}
+
+export function suggestTitles(song: { prompt: string; lyrics: string }, signal: AbortSignal) {
+  return assist<{ titles: string[] }>(
+    { task: "titles", prompt: song.prompt.slice(0, 2000), lyrics: song.lyrics.slice(0, 10_000) },
+    signal,
+  );
 }
 
 export async function alignLyrics(

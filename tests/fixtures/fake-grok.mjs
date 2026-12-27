@@ -3,6 +3,7 @@
  * Stand-in for the Grok Build CLI. Tests set tests/fixtures/mode.txt.
  * It records the argv it actually received and never reads a Grok auth file.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +21,8 @@ let parent = "";
 try {
   parent = fs.readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").replaceAll("\0", " ");
 } catch {
-  parent = "";
+  // macOS has no /proc.
+  parent = spawnSync("ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout ?? "";
 }
 const record = {
   argv: process.argv.slice(2),
@@ -76,8 +78,8 @@ if (mode === "hang") {
 } else if (mode === "late-auth") {
   process.stderr.write("x".repeat(80 * 1024));
   process.stderr.write("You are not authenticated.\n");
-  process.stderr.write("y".repeat(80 * 1024));
-  process.exit(1);
+  // A pipe write is asynchronous on macOS, and process.exit would drop what is still queued.
+  process.stderr.write("y".repeat(80 * 1024), () => process.exit(1));
 } else if (mode === "banner") {
   process.stdout.write("warning: model warm\n");
   process.stdout.write(success(lyric));

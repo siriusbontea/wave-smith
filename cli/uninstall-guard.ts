@@ -2,7 +2,8 @@
  * cli/uninstall-guard.ts — uninstall may remove Wavesmith's own files only.
  * Every target is resolved with realpath. Recursive delete is an allowlist:
  * data/, engine/, node_modules, and the Next build inside the checkout; the
- * launcher, menu bar app, login item, and state directory under home; or a
+ * launcher, menu bar app, login item, state directory, and (on Linux) the
+ * installer's own Node, pnpm and uv under home; or a
  * custom data, engine, or state directory inside home whose name contains
  * "Wavesmith" and has the installer's marker. Documents, Music, Library, .ssh,
  * and the other standard home folders are refused. A symlink is unlinked.
@@ -12,7 +13,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { stateDirectory } from "./paths.ts";
-import { resolveConfiguredDir } from "./plans.ts";
+import type { EnvText } from "./envfile.ts";
+import { OWN_TOOL_LINKS, resolveConfiguredDir } from "./plans.ts";
 
 export interface DeleteVerdict {
   ok: boolean;
@@ -29,8 +31,13 @@ export interface DeleteIO {
   readFileSync(target: string, encoding: "utf8"): string;
 }
 
+/**
+ * The native realpath also returns the name as it is stored on disk. A Mac disk
+ * usually ignores case, so ~/wavesmith and ~/Wavesmith are one folder. The plain
+ * version keeps the typed spelling, and the comparisons below would see two.
+ */
 const hostDeleteIO: DeleteIO = {
-  realpathSync: (target) => fs.realpathSync(target),
+  realpathSync: (target) => fs.realpathSync.native(target),
   lstatSync: (target) => fs.lstatSync(target),
   statSync: (target) => fs.statSync(target),
   readFileSync: (target, encoding) => fs.readFileSync(target, encoding),
@@ -200,7 +207,7 @@ export function deleteClassifyEnv(input: {
   root: string;
   stateDir: string;
   env: Record<string, string | undefined>;
-  envText: string | null;
+  envText: EnvText;
 }): Record<string, string | undefined> {
   return {
     ...input.env,
@@ -217,6 +224,8 @@ export function knownUninstallPaths(home: string, env: Record<string, string | u
     path.join(home, "Library", "LaunchAgents", "com.wavesmith.login.plist"),
     path.join(home, "Library", "Application Support", "Wavesmith"),
     path.join(home, ".local", "state", "wavesmith"),
+    path.join(home, ".local", "share", "wavesmith"),
+    ...OWN_TOOL_LINKS.map((link) => path.join(home, ".local", "share", "wavesmith", link)),
   ];
   const xdg = env.XDG_STATE_HOME?.trim();
   if (xdg && xdg !== "/" && xdg !== home) paths.push(path.join(xdg, "wavesmith"));
@@ -337,8 +346,11 @@ export function classifyDelete(
     const root = resolveForDelete(input.root, io);
     const lexical = path.resolve(target.trim());
     const stays = `Unlinking ${target}. It points at ${pointed}, which stays.`;
-    if (isKnownLeaf(lexical, home, input.env) || customLinkMayUnlink(lexical, home, root, input.env, io)) {
-      return { ok: true, unlinkOnly: true, message: stays };
+    // The link itself is not resolved, so it may be spelled under home as given or under home's real path.
+    for (const base of new Set([home, path.resolve(input.home)])) {
+      if (isKnownLeaf(lexical, base, input.env) || customLinkMayUnlink(lexical, base, root, input.env, io)) {
+        return { ok: true, unlinkOnly: true, message: stays };
+      }
     }
     return {
       ok: false,

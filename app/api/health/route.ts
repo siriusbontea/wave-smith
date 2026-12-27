@@ -14,10 +14,18 @@ import { INSTANCE_PROBE_HEADER } from "@/lib/phone/headers";
 import { instanceMark } from "@/lib/phone/secret";
 import { sql } from "drizzle-orm";
 import { getEngineClient } from "@/lib/engine";
+import { LOCAL_ENGINE_SUMMARY, needsLocalEngine } from "@/lib/engine/hosted-catalog";
 import { readGrokApiKey } from "@/lib/grok/secrets";
+import type { ConnectionMode } from "@/lib/grok/mode";
 import { getLyricsClient } from "@/lib/lyrics";
+import type { ServiceSummary } from "@/lib/providers/service";
 import { env } from "@/lib/env";
-import { BASE_DIT_MODEL, BASE_MODEL_SETUP, baseModelOnDisk } from "@/lib/engine/base-model";
+import { engineInstalled } from "@/lib/engine/paths";
+import { BASE_DIT_MODEL, baseModelOnDisk } from "@/lib/engine/base-model";
+import { forPhone, readShortDisk } from "@/lib/setup/memory-room";
+import { setupHint } from "@/lib/setup-hints";
+import { runningBuild } from "@/lib/setup/running-build";
+import { setupCommand } from "@/lib/setup/setup-command";
 
 export const dynamic = "force-dynamic"; // health must never be statically cached
 
@@ -36,7 +44,19 @@ export async function GET(req?: Request) {
     dbOk = false;
   }
 
-  const engine = await getEngineClient()
+  let client = getEngineClient();
+  let musicEngine = LOCAL_ENGINE_SUMMARY;
+  if (dbOk) {
+    try {
+      const choice = await import("@/lib/engine/choice");
+      client = choice.resolveEngine().engine;
+      musicEngine = choice.summarizeMusicEngine();
+    } catch {
+      // A broken settings table must not take down the readiness probe.
+    }
+  }
+
+  const engine = await client
     .health()
     .catch(() => ({
       state: "offline" as const,
@@ -53,8 +73,14 @@ export async function GET(req?: Request) {
     lyricsCache = { available, at: Date.now() };
   }
 
+  let lyricsModel = env.LYRICS_MODEL;
   let phoneOn = false;
   if (dbOk) {
+    try {
+      lyricsModel = (await import("@/lib/lyrics/writer-model")).writerModel();
+    } catch {
+      // Keep the default name.
+    }
     try {
       const phone = await import("@/lib/phone/store");
       phoneOn = phone.phoneAccessEnabled();
@@ -64,40 +90,56 @@ export async function GET(req?: Request) {
   }
 
   const grokKey = readGrokApiKey();
-  let mode: "local" | "grok" | "grok-subscription" = "local";
+  let mode: ConnectionMode = "local";
+  let service: ServiceSummary = { id: null, name: null, configured: false };
   let lyricsPolicy: "standard" | "unrestricted" = "standard";
   if (dbOk) {
     try {
       const prefs = await import("@/lib/grok/mode");
       mode = prefs.getConnectionMode();
       lyricsPolicy = prefs.getLyricsPolicy();
+      service = (await import("@/lib/providers/service")).summarizeService();
     } catch {
       // A broken settings table must not take down the readiness probe.
     }
   }
 
+  const onMac = req !== undefined && classifyRequest(req) === "mac";
+  // Names the install folder, so only for the computer itself.
+  const installer = onMac ? setupCommand() : null;
+  const short = env.MOCK_ENGINE || musicEngine.id !== "local" ? null : readShortDisk(engine.modelsInitialized);
   const body = {
     app: "ok",
     version: "0.1.0",
     db: dbOk ? "ok" : "error",
     mockEngine: env.MOCK_ENGINE,
-    engine,
-    lyrics: { available: lyricsCache.available, model: env.LYRICS_MODEL },
+    // Demo mode has nothing to install.
+    engine: { ...engine, installed: env.MOCK_ENGINE || engineInstalled() },
+    musicEngine,
+    lyrics: { available: lyricsCache.available, model: lyricsModel },
     connection: {
       mode,
       lyricsPolicy,
       grokConfigured: grokKey.key != null,
       grokKeySource: grokKey.source,
+      service,
     },
     extend: {
       model: BASE_DIT_MODEL,
-      ready: env.MOCK_ENGINE || baseModelOnDisk(),
-      hint: env.MOCK_ENGINE
-        ? "Demo mode plays one short sample. Edits do not change that audio."
-        : baseModelOnDisk()
-          ? "Base weights are on disk. Extend loads them in place of turbo, then restores turbo."
-          : BASE_MODEL_SETUP,
+      ready: musicEngine.id === "local" && (env.MOCK_ENGINE || baseModelOnDisk()),
+      hint: musicEngine.id !== "local"
+        ? needsLocalEngine("Making a song longer", musicEngine.id)
+        : env.MOCK_ENGINE
+          ? "Demo mode plays one short sample. Edits do not change that audio."
+          : baseModelOnDisk()
+            ? "Base weights are on disk. Extend loads them in place of turbo, then restores turbo."
+            : setupHint(installer),
     },
+    // Only for songs made here. Demo mode loads no engine.
+    shortDisk: onMac ? short : forPhone(short),
+    setupCommand: installer,
+    // For `wavesmith start`, which compares it with the build on the disk.
+    ...(onMac ? { build: runningBuild() } : {}),
     phone: { enabled: phoneOn, listening: phoneOn && phoneGatewayListening() },
     timestamp: Date.now(),
   };

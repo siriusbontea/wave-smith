@@ -12,13 +12,15 @@ import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { POST as importPOST } from "@/app/api/library/import/route";
 import { GET as settingsGET, PATCH as settingsPATCH } from "@/app/api/settings/route";
+import { GET as healthGET } from "@/app/api/health/route";
+import { GET as jobsGET } from "@/app/api/jobs/route";
 import { GET as phoneGET, POST as phonePOST } from "@/app/api/phone/route";
 import { db, schema } from "@/lib/db";
 import { AceStepClient } from "@/lib/engine/acestep";
 import { getConnectionMode, setConnectionMode } from "@/lib/grok/mode";
 import { readGrokApiKey, saveGrokApiKey } from "@/lib/grok/secrets";
 import { authorizeWrite, classifyRequest, isJsonMediaType } from "@/lib/phone/access";
-import { beginPhoneProcess, confirmedTailscaleAddresses, isTailscaleIPv4, isTailscaleIPv6, lanDisplayAddresses, lanOptIn, localTailscaleAddresses, planPhoneBind, setInterfaceSourceForTests, setLanOptIn, setTailscaleRunnerForTests, type NamedInterface } from "@/lib/phone/bind";
+import { beginPhoneProcess, confirmedTailscaleAddresses, isTailscaleIPv4, isTailscaleIPv6, lanDisplayAddresses, lanOptIn, localTailscaleAddresses, planPhoneBind, setInterfaceSourceForTests, setLanOptIn, setTailscaleRunnerForTests, TAILSCALE_KILL_AFTER_MS, type NamedInterface } from "@/lib/phone/bind";
 import { DEVICE_COOKIE_MAX_AGE, PHONE_COOKIE, deviceCookie } from "@/lib/phone/codes";
 import { devOriginAllowed } from "@/lib/phone/dev-origins";
 import { adoptPhoneListenerForTests, gatewayHostAllowed, phoneGatewayError, phoneGatewayListening, resetPairThrottle, setPhoneSyncObserverForTests, startPhoneGateway, stopPhoneGateway, syncPhoneGateway } from "@/lib/phone/gateway";
@@ -30,6 +32,8 @@ import { installPeerStamp, peerIsLoopback, stampPeer } from "@/lib/phone/peer-st
 import { recheckNote } from "@/lib/phone/recheck-note";
 import { gatewaySecret } from "@/lib/phone/secret";
 import { phoneStatus } from "@/lib/phone/status";
+import { setupHint } from "@/lib/setup-hints";
+import { setupCommand } from "@/lib/setup/setup-command";
 import {
   currentInvite,
   deviceForToken,
@@ -41,6 +45,7 @@ import {
   rotateInvite,
   setPhoneAccessEnabled,
 } from "@/lib/phone/store";
+import { waitFor } from "./wait";
 
 const servers: http.Server[] = [];
 
@@ -493,6 +498,55 @@ describe("phone gateway", () => {
     expect(gone.status).toBe(401);
   });
 
+  it("abandons the app's request when the phone leaves first, and leaves a normal one alone", async () => {
+    setPhoneAccessEnabled(true);
+    const device = redeemInvite({
+      code: ensureInvite().code,
+      label: "iPhone",
+      address: "127.0.0.1",
+      userAgent: "iPhone",
+    });
+    const seen: Array<{ url?: string; body: string; hungUp: boolean }> = [];
+    const app = http.createServer((req, res) => {
+      const entry = { url: req.url, body: "", hungUp: false };
+      seen.push(entry);
+      req.on("data", (chunk) => (entry.body += chunk));
+      res.on("close", () => (entry.hungUp = !res.writableFinished));
+      // "/api/lyrics" is never answered, like a slow writer. The rest take a moment.
+      if (req.url !== "/api/lyrics") setTimeout(() => res.end("done"), 100);
+    });
+    const appPort = await listen(app);
+    const gateway = await startPhoneGateway({ host: "127.0.0.1", port: 0, upstreamPort: appPort });
+    servers.push(gateway);
+    const origin = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+    const post = (route: string, signal?: AbortSignal) =>
+      fetch(`${origin}${route}`, {
+        method: "POST",
+        signal,
+        headers: {
+          "content-type": "application/json",
+          origin,
+          [WAVESMITH_REQUEST_HEADER]: "1",
+          cookie: `${PHONE_COOKIE}=${encodeURIComponent(device!.token)}`,
+        },
+        body: JSON.stringify({ prompt: "rain" }),
+      });
+
+    const phone = new AbortController();
+    const left = post("/api/lyrics", phone.signal).catch((err: Error) => err.name);
+    await waitFor(() => expect(seen[0]?.body).toBe('{"prompt":"rain"}'));
+    expect(seen[0]!.hungUp).toBe(false);
+    phone.abort();
+    expect(await left).toBe("AbortError");
+    await waitFor(() => expect(seen[0]!.hungUp).toBe(true));
+
+    const stayed = await post("/api/generate");
+    expect(stayed.status).toBe(200);
+    expect(await stayed.text()).toBe("done");
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({ url: "/api/generate", body: '{"prompt":"rain"}', hungUp: false });
+  });
+
   it("makes parallel wrong codes wait one after another", async () => {
     rotateInvite();
     const app = http.createServer((_req, res) => {
@@ -514,6 +568,36 @@ describe("phone gateway", () => {
     expect(first.status).toBe(403);
     expect(second.status).toBe(403);
     expect(Date.now() - started).toBeGreaterThan(700);
+  });
+});
+
+describe("folders of this computer", () => {
+  it("a failed job tells a phone what happened, not where Wavesmith is installed", async () => {
+    const folder = process.cwd();
+    const error = `The file ${folder}/data/x.wav is missing. Then paste this line and press Return: ${setupCommand()}`;
+    const id = "phone-folder-job";
+    db.insert(schema.jobs).values({ id, type: "generate", status: "failed", payload: "{}", error, createdAt: Date.now() }).run();
+    const errorFor = async (req: Request) => {
+      const { jobs } = (await (await jobsGET(req)).json()) as { jobs: { id: string; error: string | null }[] };
+      return jobs.find((job) => job.id === id)?.error ?? "";
+    };
+    try {
+      expect(await errorFor(macRequest("http://127.0.0.1:3000/api/jobs"))).toBe(error);
+      const phone = await errorFor(phoneRequest("http://127.0.0.1:3000/api/jobs"));
+      expect(phone).toContain("x.wav is missing.");
+      expect(phone).toContain("./scripts/install.sh (on the computer, in Wavesmith's folder)");
+      for (const hidden of [folder, os.homedir(), path.basename(folder)]) expect(phone).not.toContain(hidden);
+    } finally {
+      db.delete(schema.jobs).where(eq(schema.jobs.id, id)).run();
+    }
+  });
+
+  it("only the computer is told the line that runs the installer again", async () => {
+    const lineFor = async (req: Request) => ((await (await healthGET(req)).json()) as { setupCommand: string | null }).setupCommand;
+    expect(await lineFor(macRequest("http://127.0.0.1:3000/api/health"))).toBe(setupCommand());
+    expect(await lineFor(phoneRequest("http://127.0.0.1:3000/api/health"))).toBeNull();
+    expect(setupHint(setupCommand()).endsWith(setupCommand())).toBe(true);
+    expect(setupHint(null)).not.toContain("/");
   });
 });
 
@@ -693,19 +777,23 @@ setInterval(() => {}, 1000);
     process.env.PATH = `${dir}${path.delimiter}${previous ?? ""}`;
     setTailscaleRunnerForTests(null);
     const started = Date.now();
+    // The same limit on a timer of our own shows how late this computer is, however busy it is.
+    const ownTimer = new Promise<number>((resolve) => setTimeout(() => resolve(Date.now() - started - TAILSCALE_KILL_AFTER_MS), TAILSCALE_KILL_AFTER_MS));
     try {
       const ips = await localTailscaleAddresses({ refresh: true });
       const elapsed = Date.now() - started;
+      const late = Math.max(0, await ownTimer);
       expect(ips).toEqual([]);
       expect(planPhoneBind({ enabled: true, lan: false, tailscale: ips }).listen).toBe(false);
-      expect(elapsed).toBeGreaterThanOrEqual(1_900);
-      expect(elapsed).toBeLessThan(4_500);
+      // It ignores the first signal, so it is given the whole limit (a timer may be a few ms early), and not a second one.
+      expect(elapsed).toBeGreaterThanOrEqual(TAILSCALE_KILL_AFTER_MS - 50);
+      expect(elapsed - late).toBeLessThan(2 * TAILSCALE_KILL_AFTER_MS);
     } finally {
       process.env.PATH = previous;
       spawnSync("pkill", ["-KILL", "-f", bin]);
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 8_000);
+  }, 30_000);
 
   it("drops a cached address when the interface is gone, without calling the CLI", async () => {
     setPhoneAccessEnabled(true);
@@ -713,8 +801,12 @@ setInterval(() => {}, 1000);
     let interfaces = up;
     setInterfaceSourceForTests(() => interfaces);
     let mode: "up" | "hang" = "up";
+    let asked = 0;
     setTailscaleRunnerForTests(async () => {
-      if (mode === "hang") return new Promise<string>(() => {});
+      if (mode === "hang") {
+        asked += 1;
+        return new Promise<string>(() => {});
+      }
       return "100.64.1.2\n";
     });
     expect(await localTailscaleAddresses({ refresh: true })).toEqual(["100.64.1.2"]);
@@ -727,9 +819,8 @@ setInterval(() => {}, 1000);
 
     interfaces = [];
     mode = "hang";
-    const started = Date.now();
     await syncPhoneGateway();
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(asked).toBe(0);
     expect(phoneGatewayListening()).toBe(false);
     expect(phoneGatewayError()).toMatch(/Tailscale/);
   });
@@ -753,11 +844,7 @@ setInterval(() => {}, 1000);
     const applied: boolean[] = [];
     setPhoneSyncObserverForTests((plan) => applied.push(plan.listen));
     const first = syncPhoneGateway();
-    const deadline = Date.now() + 1_000;
-    while (waiting < 4 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect(waiting).toBe(4);
+    await waitFor(() => expect(waiting).toBe(4));
     const second = syncPhoneGateway({ refreshTailscale: true });
     release();
     await first;

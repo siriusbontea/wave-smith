@@ -6,11 +6,23 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { childEnv } from "./envfile.ts";
+import { engineIsInstalled } from "./engine-installed.ts";
+import { childEnv, readEnvFiles } from "./envfile.ts";
 import { readProcessIdentity } from "./identity.ts";
 import { lockDir, releaseLock } from "./lock.ts";
 import { portFrom, serializePid } from "./pid.ts";
 import { repoRoot, stateDirectory } from "./paths.ts";
+
+/** MLX is Apple's. Elsewhere the engine picks its own planning backend, or takes the one in .env. */
+export function engineEnvironment(env: Record<string, string>, platform: string): Record<string, string> {
+  const engineEnv = { ...env };
+  delete engineEnv.VIRTUAL_ENV;
+  if (platform === "darwin") engineEnv.ACESTEP_LM_BACKEND ||= "mlx";
+  engineEnv.ACESTEP_LM_MODEL_PATH =
+    engineEnv.ENGINE_INIT_LM_MODEL || engineEnv.ACESTEP_LM_MODEL_PATH || "acestep-5Hz-lm-1.7B";
+  engineEnv.TOKENIZERS_PARALLELISM = "false";
+  return engineEnv;
+}
 
 export async function supervise(options: { noOpen: boolean }): Promise<number> {
   const root = repoRoot(import.meta.url, process.env);
@@ -21,8 +33,7 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
   });
   fs.mkdirSync(stateDir, { recursive: true });
   const port = portFrom(process.env);
-  const envFile = readEnv(root);
-  const env = childEnv(envFile, process.env);
+  const env = childEnv(readEnvFiles(root, readText), process.env);
   env.PORT = String(port);
   env.HOSTNAME = "127.0.0.1";
 
@@ -89,18 +100,12 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
 
   const engineDir = path.resolve(root, env.ENGINE_DIR || "engine/ACE-Step-1.5");
   const skipEngine =
-    process.env.WAVESMITH_SKIP_ENGINE === "1" || env.MOCK_ENGINE === "1" || !fs.existsSync(path.join(engineDir, ".venv"));
+    process.env.WAVESMITH_SKIP_ENGINE === "1" || env.MOCK_ENGINE === "1" || !engineIsInstalled(engineDir);
   let enginePid: number | null = null;
   if (!skipEngine) {
-    const engineEnv: Record<string, string> = { ...env };
-    delete engineEnv.VIRTUAL_ENV;
-    engineEnv.ACESTEP_LM_BACKEND = engineEnv.ACESTEP_LM_BACKEND || "mlx";
-    engineEnv.ACESTEP_LM_MODEL_PATH =
-      engineEnv.ENGINE_INIT_LM_MODEL || engineEnv.ACESTEP_LM_MODEL_PATH || "acestep-5Hz-lm-1.7B";
-    engineEnv.TOKENIZERS_PARALLELISM = "false";
     const engine: ChildProcess = spawn("uv", ["run", "acestep-api", "--host", "127.0.0.1", "--port", "8001"], {
       cwd: engineDir,
-      env: engineEnv as NodeJS.ProcessEnv,
+      env: engineEnvironment(env, process.platform) as NodeJS.ProcessEnv,
       detached: true,
       stdio: "inherit",
     });
@@ -114,7 +119,14 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
     ["exec", "next", "start", "--hostname", "127.0.0.1", "--port", String(port)],
     {
       cwd: root,
-      env: env as NodeJS.ProcessEnv,
+      // It reads the settings files itself. Read twice, a value with a $ in it would change.
+      env: {
+        ...process.env,
+        PORT: env.PORT,
+        HOSTNAME: env.HOSTNAME,
+        // So that the app can tell an engine that is not up yet from one that is not running.
+        ...(enginePid ? { WAVESMITH_ENGINE_PID: String(enginePid) } : {}),
+      },
       detached: true,
       stdio: "inherit",
     },
@@ -136,8 +148,7 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
   return 0;
 }
 
-function readEnv(root: string): string | null {
-  const file = path.join(root, ".env");
+function readText(file: string): string | null {
   try {
     return fs.readFileSync(file, "utf8");
   } catch {
@@ -145,7 +156,7 @@ function readEnv(root: string): string | null {
   }
 }
 
-async function waitFor(url: string, budgetMs: number): Promise<boolean> {
+export async function waitFor(url: string, budgetMs: number): Promise<boolean> {
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
     try {

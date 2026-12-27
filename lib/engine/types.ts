@@ -2,10 +2,11 @@
  * lib/engine/types.ts — the EngineClient seam (spec §6).
  *
  * This interface is owned by Wavesmith and is the ONLY way app code talks to
- * the music engine. Two implementations exist: AceStepClient (real, maps onto
- * the M0-verified REST contract in docs/ENGINE_NOTES.md) and MockEngineClient
- * (instant canned responses; powers the test suite and demo mode). Selection
- * happens in lib/engine/index.ts based on MOCK_ENGINE.
+ * the music engine. AceStepClient is the real engine on this computer (the
+ * M0-verified REST contract in docs/ENGINE_NOTES.md). MockEngineClient gives
+ * instant canned responses for the test suite and demo mode. HostedEngine
+ * (lib/engine/hosted.ts) is the optional paid services, used only when the
+ * person chose one in Settings. lib/engine/choice.ts decides which.
  *
  * Every method exists for a concrete reason:
  *   health()        — drives /api/health and the first-run honesty banner (§9.1)
@@ -30,6 +31,10 @@ export interface EngineHealth {
   /** Configured primary DiT name as reported (NOT a load indicator). */
   loadedModel: string | null;
   loadedLmModel: string | null;
+  /** Started beside the app, and not up yet. The state is then "starting". */
+  booting?: boolean;
+  /** Hosted engines only: what is missing, in plain words. */
+  problem?: string | null;
 }
 
 export interface GenerateRequest {
@@ -106,11 +111,16 @@ export interface EngineTaskStatus {
   progress: number;
   /** Free-text stage ("Generating music...", "Decoding audio...", ...). */
   stage: string | null;
-  /** Populated on success: one entry per take. */
+  /** On success, one entry per take. A hosted engine adds each take as it
+   *  finishes, and keeps the finished ones when a later take fails. */
   takes: EngineTake[];
   /** Failure hint. The engine's normal path carries NO error text
    *  (ENGINE_NOTES §3) — this is a generic message + progress_text snapshot. */
   error: string | null;
+  /** Hosted engines only: it ended early because somebody asked, not because a take failed. */
+  stopped?: boolean;
+  /** Hosted engines only: Wavesmith hung up on a request that had no answer yet. */
+  unanswered?: boolean;
 }
 
 export interface EnhanceRequest {
@@ -146,6 +156,18 @@ export interface EngineClient {
   getTask(taskId: string): Promise<EngineTaskStatus>;
   /** Streams an engine take to a local file. */
   downloadAudio(fileUrl: string, destPath: string): Promise<void>;
+  /**
+   * Hosted engines only. Ask for no further take and hang up on the one that is
+   * being made. Finished takes stay in the task's status.
+   */
+  stop?(taskId: string): void;
+  /**
+   * Hosted engines only. The job is over, whatever the reason: stop a request
+   * that is still running and delete files nobody collected.
+   */
+  release?(taskId: string): void;
+  /** Hosted engines only: the longest a job may take before the queue gives up. */
+  taskBudgetMs?(takes: number): number;
   /** LM plan-only enhancement. Throws EngineLmUnavailableError when the LM is off. */
   enhance(req: EnhanceRequest): Promise<EnhanceResult>;
 }
@@ -157,6 +179,14 @@ export class EngineLmUnavailableError extends Error {
     this.name = "EngineLmUnavailableError";
   }
 }
+
+/** Said by a failed job and by Enhance. Stop comes first: while the page still answers, start alone does nothing. */
+export const ENGINE_NOT_RUNNING =
+  "The music engine is not running. On the computer, type wavesmith stop, then wavesmith start.";
+
+/** Said when the models were not loaded in LOAD_MODELS_MS. */
+export const ENGINE_LOAD_TOO_SLOW =
+  "The music engine took too long to load its models, so Wavesmith stopped waiting after 15 minutes. Close large programs to free memory. Then, on the computer, type wavesmith stop, then wavesmith start, and forge again.";
 
 /** Engine process unreachable (connection refused / timeout). */
 export class EngineOfflineError extends Error {

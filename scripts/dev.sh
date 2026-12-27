@@ -15,15 +15,17 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # uv-installed CLIs (demucs) live here; GUI-launched shells often omit it.
 export PATH="${HOME}/.local/bin:${PATH}"
-
-# .env is the single config surface (.env.example documents it). Sourcing with
-# set -a exports everything — ACESTEP_* passthroughs reach the engine launch.
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$ROOT/.env"
-  set +a
+# Linux: the installer keeps Node, pnpm and uv here.
+if [[ -d "${HOME}/.local/share/wavesmith/bin" ]]; then
+  export PATH="${HOME}/.local/share/wavesmith/bin:${PATH}"
 fi
+# shellcheck source=scripts/use-node.sh
+source "$ROOT/scripts/use-node.sh"
+wavesmith_need_node "$ROOT" || exit 1
+
+# .env is the single config surface (.env.example documents it). It is read as
+# the app reads it, and everything is exported — ACESTEP_* passthroughs reach the engine launch.
+wavesmith_env "$ROOT" development || exit 1
 
 ENGINE_DIR="${ENGINE_DIR:-$ROOT/engine/ACE-Step-1.5}"
 APP_PORT="${PORT:-3000}"
@@ -33,8 +35,9 @@ ENGINE_INIT_LM_MODEL="${ENGINE_INIT_LM_MODEL:-acestep-5Hz-lm-1.7B}"
 # Do not set ACESTEP_CONFIG_PATH2. A second slot would keep turbo and base
 # resident together. Extend swaps slot 1, then swaps back (ENGINE_NOTES §11).
 
-if [[ ! -d "$ENGINE_DIR/.venv" ]]; then
-  echo "Engine not set up — run scripts/setup.sh first." >&2
+# The same rule as cli/engine-installed.ts.
+if [[ ! -e "$ENGINE_DIR/.venv/bin/acestep-api" ]]; then
+  echo "The music engine is not installed. Run the installer again: cd $(printf '%q' "$ROOT") && ./scripts/install.sh" >&2
   exit 1
 fi
 
@@ -54,8 +57,9 @@ trap cleanup INT TERM
 (
   cd "$ENGINE_DIR"
   unset VIRTUAL_ENV
-  ACESTEP_LM_BACKEND=mlx \
-    ACESTEP_LM_MODEL_PATH="$ENGINE_INIT_LM_MODEL" \
+  # MLX is Apple's. Elsewhere the engine picks its own, or takes the one in .env.
+  if [[ "$(uname -s)" == "Darwin" ]]; then export ACESTEP_LM_BACKEND=mlx; fi
+  ACESTEP_LM_MODEL_PATH="$ENGINE_INIT_LM_MODEL" \
     TOKENIZERS_PARALLELISM=false \
     uv run acestep-api --host 127.0.0.1 --port 8001 2>&1 | sed 's/^/[engine] /'
 ) &
@@ -64,6 +68,8 @@ ENGINE_PID=$!
 # ── App ──────────────────────────────────────────────────────────────────────
 (
   cd "$ROOT"
+  # So that the app can tell an engine that is not up yet from one that is not running.
+  export WAVESMITH_ENGINE_PID="$ENGINE_PID"
   pnpm dev --hostname 127.0.0.1 --port "$APP_PORT" 2>&1 | sed 's/^/[app]    /'
 ) &
 APP_PID=$!

@@ -9,6 +9,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { InfoTip } from "@/components/info-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { withWavesmithHeaders } from "@/lib/client/api";
@@ -134,8 +135,8 @@ export function PhoneAccess() {
       <section className="rounded-xl border bg-card p-4" data-testid="phone-access">
         <h2 className="font-medium">Use from a phone</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          This phone is paired. Songs are still made on the computer. To turn this off or remove a
-          phone, use Settings on that computer.
+          This phone is paired. Songs are saved on the computer. To turn this off or remove a phone,
+          use Settings on that computer.
         </p>
       </section>
     );
@@ -147,12 +148,18 @@ export function PhoneAccess() {
     <section className="rounded-xl border bg-card p-4" data-testid="phone-access">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-medium">Use from a phone</h2>
+          <h2 className="flex items-center gap-1 font-medium">
+            Use from a phone
+            <InfoTip about="Tailscale">
+              Tailscale is a free app that connects your own devices to each other, wherever they are. Nobody else can open
+              Wavesmith through it.
+            </InfoTip>
+          </h2>
           <p className="mt-1 text-sm" role="status" data-testid="phone-status">
             {on
               ? data.mode === "lan"
-                ? "On, for this Wi-Fi, until you quit Wavesmith. The music still happens on this computer."
-                : "On through Tailscale. A phone signed in to the same Tailscale account can pair. The music still happens on this computer."
+                ? "On, for this Wi-Fi, until you quit Wavesmith. Wavesmith still runs on this computer."
+                : "On through Tailscale. A phone signed in to the same Tailscale account can pair. Wavesmith still runs on this computer."
               : data.enabled
                 ? "Phone access is on, but the door is closed."
                 : "Off. Only this computer can open Wavesmith."}
@@ -171,7 +178,7 @@ export function PhoneAccess() {
       <p className="mt-2 text-sm text-muted-foreground">
         {data.enabled
           ? "Turn off closes the door and forgets every paired phone. The next time needs a new scan."
-          : "Install Tailscale on this Mac and on the iPhone. Sign in to the same account. Then turn this on and scan the code."}
+          : "Install Tailscale on this computer and on the iPhone. Sign in to the same account. Then turn this on and scan the code."}
       </p>
       {data.error ? (
         <p className="mt-3 text-sm text-destructive" role="status">
@@ -324,9 +331,8 @@ export function PhoneAccess() {
       <div className="mt-4 rounded-lg border border-dashed p-3">
         <h3 className="text-sm font-medium">Home Wi-Fi (advanced)</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          This is plain HTTP. Anyone on the same Wi-Fi who can see the code can try to pair. It
-          lasts until you quit Wavesmith. It does not turn back on after a restart. Tailscale is
-          the way to use a phone.
+          Without Tailscale the connection is not encrypted. Anyone on the same Wi-Fi who can see the code can try to pair.
+          It lasts until you quit Wavesmith, and does not turn back on after a restart. Tailscale is the way to use a phone.
         </p>
         <Button
           type="button"

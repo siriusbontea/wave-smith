@@ -595,6 +595,7 @@ function proxyToApp(
   headers["x-forwarded-host"] = headerHost(req);
   // The phone door is plain HTTP. A client X-Forwarded-Proto is not how we were reached.
   headers["x-forwarded-proto"] = "http";
+  let answered = false;
   const upstream = http.request(
     {
       hostname: "127.0.0.1",
@@ -604,6 +605,7 @@ function proxyToApp(
       headers,
     },
     (up) => {
+      answered = true;
       const out: http.OutgoingHttpHeaders = { ...up.headers };
       delete out["transfer-encoding"];
       delete out.connection;
@@ -624,6 +626,11 @@ function proxyToApp(
       return;
     }
     sendText(res, 502, "Wavesmith isn't answering on this computer.");
+  });
+  // The phone left before the app answered. Hang up, so the app can stop work
+  // that may cost money, such as a lyrics request to a paid service.
+  res.on("close", () => {
+    if (!answered) upstream.destroy();
   });
   req.pipe(upstream);
 }

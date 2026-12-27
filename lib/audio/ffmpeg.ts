@@ -11,6 +11,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * The end of what a program said, in whole lines. A path cut in the middle would no
+ * longer be known as one of this computer's folders (lib/phone/hide-folders.ts).
+ */
+export function lastOutput(text: string, max: number): string {
+  const all = text.trim();
+  if (all.length <= max) return all;
+  const end = all.slice(-max);
+  const line = end.indexOf("\n");
+  if (all[all.length - max - 1] === "\n") return end;
+  return line === -1 ? all.slice(all.lastIndexOf("\n") + 1) : end.slice(line + 1);
+}
+
 /** Run ffmpeg with the given args; resolve on exit 0, reject with stderr tail. */
 export function spawnFfmpeg(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -23,7 +36,7 @@ export function spawnFfmpeg(args: string[]): Promise<void> {
       reject(new Error(`ffmpeg not available: ${err.message} (install via Homebrew)`)),
     );
     proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-400)}`)),
+      code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${lastOutput(stderr, 400)}`)),
     );
   });
 }
@@ -49,13 +62,15 @@ export async function ensureMp3(wavAbsPath: string): Promise<string> {
 
 /**
  * Duration in seconds via ffprobe. Null when ffprobe is missing or the file
- * can't be read — callers decide whether a missing probe is fatal.
+ * can't be read — callers decide whether a missing probe is fatal. `format`
+ * makes ffprobe read the file as that and nothing else.
  */
-export function probeDurationSeconds(filePath: string): Promise<number | null> {
+export function probeDurationSeconds(filePath: string, format?: "mp3" | "wav"): Promise<number | null> {
   return new Promise((resolve) => {
     const proc = spawn("ffprobe", [
       "-v",
       "error",
+      ...(format ? ["-f", format] : []),
       "-show_entries",
       "format=duration",
       "-of",
@@ -84,8 +99,8 @@ export function probeDurationSeconds(filePath: string): Promise<number | null> {
  * the caller must delete.
  */
 export async function padSilenceSeconds(inputAbs: string, padS: number): Promise<string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-extend-"));
-  const out = path.join(dir, "padded.wav");
+  const dir = fs.mkdtempSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ os.tmpdir(), "ws-extend-"));
+  const out = path.join(/*turbopackIgnore: true*/ dir, "padded.wav");
   const dur = Math.max(0.1, padS).toFixed(3);
   try {
     await spawnFfmpeg(["-i", inputAbs, "-af", `apad=pad_dur=${dur}`, "-c:a", "pcm_s16le", out]);
@@ -110,9 +125,4 @@ export function safeFilename(title: string, ext: string): string {
     .replace(/\s+/g, "-")
     .slice(0, 80) || "wavesmith-song";
   return `${base}.${ext}`;
-}
-
-/** Guard: keep cache paths inside the audio dir. */
-export function isInside(child: string, parent: string): boolean {
-  return child === parent || child.startsWith(parent + path.sep);
 }

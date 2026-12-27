@@ -41,9 +41,12 @@ interface PlayerState {
 let audio: HTMLAudioElement | null = null;
 
 /** The shared element, created + wired once (browser only). Exposed for
- *  wavesurfer's `media` option so the waveform shares this exact element. */
+ *  wavesurfer's `media` option so the waveform shares this exact element.
+ *  Created on demand: on a freshly opened song page the waveform asks before
+ *  anything was loaded into the player, and stayed blank when it got nothing. */
 export function playerAudio(): HTMLAudioElement | null {
-  return audio;
+  if (typeof window === "undefined") return null;
+  return ensureAudio((partial) => usePlayer.setState(partial));
 }
 
 function ensureAudio(set: (p: Partial<PlayerState>) => void): HTMLAudioElement {

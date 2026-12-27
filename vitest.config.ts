@@ -16,6 +16,9 @@ export default defineConfig({
     isolate: true,
     include: ["tests/**/*.test.ts"],
     setupFiles: ["tests/setup.ts"],
+    // Only ends a test that hangs. The usual 5 seconds were too short on a busy computer.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
   resolve: {
     alias: {
