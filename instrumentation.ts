@@ -9,6 +9,9 @@
  *
  * A model download that outlived a crash is ended here as well.
  *
+ * The daily question whether there is a newer version is set up here too. It is
+ * asked only when somebody turned it on.
+ *
  * Also opens the phone gateway when that setting was left on. Home Wi-Fi mode
  * does not survive this boot. The Next server itself still binds 127.0.0.1.
  */
@@ -25,6 +28,8 @@ export async function register(): Promise<void> {
   getQueue();
   const { recoverDownloads } = await import("@/lib/setup/downloads");
   void recoverDownloads().catch((err: unknown) => console.error("[downloads] recovery failed:", err));
+  const { beginDailyCheck } = await import("@/lib/update/daily");
+  beginDailyCheck();
   const { beginPhoneProcess } = await import("@/lib/phone/bind");
   beginPhoneProcess();
   const { phoneAccessEnabled } = await import("@/lib/phone/store");

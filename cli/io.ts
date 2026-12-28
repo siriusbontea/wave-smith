@@ -42,8 +42,10 @@ export interface CliIo {
   /** Exclusive start lock. False means another start holds it. */
   acquireStartLock(): boolean;
   releaseStartLock(): void;
-  /** The port is open, and the page answers. In the first second it still refuses everything. */
-  waitUntilAnswering(port: number, budgetMs: number): Promise<boolean>;
+  /** Another `wavesmith start` is at work. */
+  startRunning(): boolean;
+  /** The port is open, and the page answers. In the first second it still refuses everything. False at once when `pid` ends. */
+  waitUntilAnswering(port: number, budgetMs: number, pid: number): Promise<boolean>;
   listenAddresses(port: number): string[];
   /** What listens on a port at 127.0.0.1, where Wavesmith listens. Null when that can't be told. */
   loopbackListeners(port: number): PortListener[] | null;
@@ -51,6 +53,8 @@ export interface CliIo {
   runningApp(port: number): Promise<RunningApp | "silent" | null>;
   /** The app is making something, or something is waiting for its turn. Null when it doesn't say. */
   songInProgress(port: number): Promise<boolean | null>;
+  /** The app is downloading a model. Null when it doesn't say, as one from before this question. */
+  downloadInProgress(port: number): Promise<boolean | null>;
   /** With symbolic links resolved. The path itself when it can't be. */
   realPath(file: string): string;
   /**
@@ -82,9 +86,11 @@ export interface CliIo {
   /** To that one process. */
   signalOnly(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
   /** One quiet question to git, in the folder of this copy. */
-  git(args: string[], env?: Record<string, string>): GitAnswer;
+  git(args: string[], env?: Record<string, string>, limitMs?: number): GitAnswer;
   /** A step of an update. What it prints is shown and goes to the log. */
   step(command: string, args: string[], options?: { /** Control-C does not reach it. */ shielded?: boolean }): Promise<{ code: number }>;
+  /** A step of an update that was ended is still at work. */
+  stepLeft(): boolean;
   appendLog(text: string): void;
   /** False when another update is running. */
   beginUpdate(): boolean;

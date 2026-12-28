@@ -17,6 +17,7 @@ import { Appearance } from "@/components/settings/appearance";
 import { MusicEngine, type MusicEngineState } from "@/components/settings/music-engine";
 import { type OtherServiceState, OtherService, UnusedKeys } from "@/components/settings/other-service";
 import { PhoneAccess } from "@/components/settings/phone-access";
+import { Updates } from "@/components/settings/updates";
 import { ThisComputer, WritingModel } from "@/components/settings/this-computer";
 import { forge, withWavesmithHeaders } from "@/lib/client/api";
 import { reportActionError } from "@/lib/client/report-error";
@@ -452,6 +453,8 @@ export function SettingsView() {
       </section>
 
       <Appearance onModeSaved={onPhone ? undefined : (mode) => themeMutation.mutate(mode)} />
+
+      {onPhone ? null : <Updates saveDaily={(on) => patchSettings({ dailyUpdateCheck: on })} />}
 
       <section className="rounded-xl border bg-card p-4">
         <h2 className="font-medium">Storage</h2>

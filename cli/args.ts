@@ -48,7 +48,7 @@ export interface Flags {
   deep: boolean;
   /** update: only ask. */
   check: boolean;
-  /** update --check and status: one line for a program. */
+  /** One line for a program. With update, it is the last one, after what the steps print. */
   json: boolean;
   /** update: go on without the program that started it. */
   background: boolean;
@@ -102,7 +102,5 @@ export function parseArgs(argv: readonly string[]): ParseResult {
       return unknown(arg);
     } else positionals.push(arg);
   }
-  // An update prints what its steps print. Only the question has one answer.
-  if (command === "update" && flags.json && !flags.check) return unknown("--json, without --check");
   return { ok: true, command, flags, rest: positionals };
 }

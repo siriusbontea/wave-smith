@@ -149,10 +149,10 @@ Then:
 | Command | What it does |
 |---------|----------------|
 | `wavesmith start` | Start the engine and the app, then open the browser. If the files are newer than the build, it builds first. If an older Wavesmith is still running after an update, it is restarted. If it is making a song, it is left running, and the command says so |
-| `wavesmith stop` | Stop them |
+| `wavesmith stop` | Stop them. While Wavesmith is starting, it waits and stops it then. During an update it changes nothing |
 | `wavesmith status` | Say whether they are running |
 | `wavesmith open` | Open http://127.0.0.1:3000 |
-| `wavesmith update` | Get the newest version, and start again if Wavesmith was running. Songs and `.env` stay. If nothing is newer, or a song is being made, nothing is changed, and it says so. An update that did not finish is finished. If a step does not work, the version from before is put back and started again. On a Mac, the menu bar app is built again too |
+| `wavesmith update` | Get the newest version, and start again if Wavesmith was running. Songs and `.env` stay. If nothing is newer, or while a song, a setup or a model download is under way, nothing is changed, and it says so. An update that did not finish is finished. If a step does not work, the version from before is put back and started again. On a Mac, the menu bar app is built again too |
 | `wavesmith update --check` | Only say whether there is a newer version. It changes nothing |
 | `wavesmith doctor` | Check this computer and print a fix for each problem |
 | `wavesmith logs` | Show the recent log |
@@ -164,11 +164,21 @@ The installer is safe to run again, and it keeps your songs. It says what it is 
 cd ~/Wavesmith && ./scripts/install.sh
 ```
 
-If Wavesmith is running, the installer stops it before it changes the files that are in use, and starts it again at the end. While a song is being made it leaves Wavesmith running, and says so. To update, `wavesmith update` is enough.
+If Wavesmith is running, the installer stops it before it changes the files that are in use, and starts it again at the end. While a song is being made it leaves Wavesmith running, and says so.
 
 It works on the folder it is in, also when that folder came from a ZIP file; it can then not update it, and says so. If `WAVESMITH_HOME` is set, it works on that folder instead.
 
 **What `wavesmith uninstall` removes and what stays.** It removes the command, the menu bar app, the login item and the log, and your songs and the music engine only if you say yes to each. While it deletes those, it says so. At the end it lists what it removed, what stays, and one line to type that removes the Wavesmith folder, with your settings in `.env`, and the tools `demucs` and `basic-pitch`. Until you type it, they stay. It deletes your songs too if you kept them, and says so. Homebrew and its programs stay in any case, and so does what pnpm, uv and the audio tools downloaded, because other projects may use it. Those download folders are named, with their size.
+
+### Updating
+
+Open **Settings → Updates** and press **Check for updates**. If there is a newer version, press **Update and restart**, then **Update now**. Wavesmith stops for a few minutes and comes back by itself, and the page says how it went. Songs and settings stay. If something does not work, the version from before is put back and started again.
+
+**Check for Updates…** in the menu bar and `wavesmith update` in a terminal do the same, also when Wavesmith is stopped.
+
+Wavesmith asks the address it was installed from, github.com in the usual case, and only when you ask. **Check for a newer version once a day** in the same place is off until you turn it on. It asks at most once in 24 hours, or again after 6 hours when it got no answer, puts a dot on **Settings** when there is a newer version, and installs nothing by itself.
+
+An update waits while a song is being made, the engine is being set up or a model is being downloaded, however it is started. The button says so beside it. If an update was broken off, for example by a power cut, start Wavesmith: it finishes the update first, or puts the version from before back. It is also off when Wavesmith was not started with `wavesmith start`. A paired phone can't see or start updates; it only says that Wavesmith is being updated.
 
 ### Linux
 
@@ -186,7 +196,7 @@ These lines were tested in a new Ubuntu 24.04 container on an ARM processor. The
 
 ### Menu bar
 
-The installer also puts **Wavesmith.app** in `~/Applications`. Double-click it. A music-note icon appears in the menu bar: **Start**, **Stop**, **Open Wavesmith**, **Status**, **Launch at Login**, and **Quit**. Quit closes the icon. It does not stop the music. Launch at Login is off until you turn it on. Turning it on starts Wavesmith immediately, and again each time you log in. It uses a login item for your user only, and that item does not contain passwords or API keys.
+The installer also puts **Wavesmith.app** in `~/Applications`. Double-click it. A music-note icon appears in the menu bar: **Start**, **Stop**, **Open Wavesmith**, **Status**, **Check for Updates…**, **Launch at Login**, and **Quit**. Quit closes the icon. It does not stop the music. Launch at Login is off until you turn it on. Turning it on starts Wavesmith immediately, and again each time you log in. It uses a login item for your user only, and that item does not contain passwords or API keys.
 
 The app is not signed. The first time, macOS may say it cannot be opened. **Right-click Wavesmith in Applications, choose Open, then Open.** You do that once.
 
@@ -411,7 +421,7 @@ The script starts its own copy on port 3190 with a temporary library. It does no
 wavesmith start
 ```
 
-Same URLs: the app on **127.0.0.1:3000**, the engine on **127.0.0.1:8001**. `wavesmith update` asks the git address that Wavesmith was installed from. Then it stops the app, pulls, installs, migrates, rebuilds and starts it again, without deleting `data/` or `.env`. While a song is being made it changes nothing. How the last update went is in `wavesmith logs`. Wavesmith asks for updates only when you type the command. `./scripts/start.sh` is the same production bind if you are already in the checkout.
+Same URLs: the app on **127.0.0.1:3000**, the engine on **127.0.0.1:8001**. `wavesmith update` asks the git address that Wavesmith was installed from. Then it stops the app, pulls, installs, migrates, rebuilds and starts it again, without deleting `data/` or `.env`. While a song, a setup or a model download is under way it changes nothing. How the last update went is in `wavesmith logs`. [Updating](#updating) says when Wavesmith asks for a newer version. `./scripts/start.sh` is the same production bind if you are already in the checkout.
 
 ---
 
@@ -447,7 +457,7 @@ An installation that did not finish leaves its page open on port 3000. `wavesmit
 
 ### Model download stalls
 
-See the direct-download fallback note in `docs/DECISIONS.md`. After fixing the network or freeing disk space, type `wavesmith stop` and run the installer again: `cd ~/Wavesmith && ./scripts/install.sh`.
+See the direct-download fallback note in `docs/DECISIONS.md`. After fixing the network or freeing disk space, run the installer again: `cd ~/Wavesmith && ./scripts/install.sh`.
 
 ### Stems button fails
 

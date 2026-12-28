@@ -16,7 +16,7 @@
  *
  * What is made up here, so that nothing about this computer is in a picture:
  * the songs (put in through the app's own library import), the setup progress,
- * a stopped engine, the computer in Settings, and the phone's address and code.
+ * a stopped engine, the computer in Settings, a newer version, and the phone's address and code.
  *
  * Pictures: dark, 2x, with their sizes in public/guide/manifest.json, which the
  * page reads. To add one: take it here, run this, then use its name in
@@ -519,6 +519,10 @@ async function guidePictures(context) {
     await shoot(page, "this-computer", [page.getByTestId("this-computer")]);
     await shoot(page, "connection", [page.getByTestId("connection-settings")]);
     await shoot(page, "appearance", [page.getByTestId("appearance-settings")]);
+    await pretendUpdate(page);
+    await page.reload();
+    await page.getByTestId("update-offer").waitFor();
+    await shoot(page, "updates", [page.getByTestId("updates")]);
 
     await page.getByTestId("connection-mode").click();
     await page.getByRole("option", { name: "Another service (your own key)" }).click();
@@ -583,6 +587,19 @@ async function pretendComputer(page) {
     });
   }
   await page.route("**/api/system", (route) => route.fulfill({ json: report }));
+}
+
+/** A newer version that was found. Nobody is asked: the versions and the days are made up. */
+async function pretendUpdate(page) {
+  const view = {
+    build: null,
+    version: { number: "0.1.0", date: "2026-12-01", commit: null },
+    place: { name: "github.com", local: false },
+    answer: { at: Date.now(), status: "newer", name: "newer", date: "2026-12-20", message: "A newer version is available, from 2026-12-20.", old: false },
+    checking: false, unfinished: null, running: null, outcome: null, blocked: null, downloading: false,
+    daily: { on: false, blocked: null },
+  };
+  await page.route("**/api/update", (route) => route.fulfill({ json: view }));
 }
 
 /** Phone access that is on, without opening a door. 100.100.100.100 is Tailscale's own service address, never a computer's. */

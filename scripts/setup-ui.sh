@@ -134,14 +134,14 @@ is_unproven_on_linux() {
 # do not signal the process, and do not throw the record away.
 stop_if_unproven() {
   if is_unproven_on_linux; then
-    printf 'A setup screen may still be running (process %s), but it is not certain that it is the one of Wavesmith, so it was left alone.\nFix: if you know that it is, end it: kill %s\nOr restart this computer.\n' "$PID_VALUE" "$PID_VALUE" >&2
+    printf 'A setup screen may still be running (process %s), but it is not certain that it is the one of Wavesmith, so it was left alone.\nFix: if you know that it is, end it: kill %s\n' "$PID_VALUE" "$PID_VALUE" >&2
     exit 1
   fi
   is_zoneless "$STARTED_VALUE" || return 0
   [[ "$PID_VALUE" =~ ^[0-9]+$ ]] || return 0
   is_dev_server "$PID_VALUE" || return 0
   could_be_zone_offset "$STARTED_VALUE" "$PID_VALUE" || return 0
-  printf 'A setup screen from an older version may still be running (process %s), so it was left alone.\nFix: change the time zone back to what it was and run the installer again, or restart this computer.\n' "$PID_VALUE" >&2
+  printf 'A setup screen from an older version may still be running (process %s), so it was left alone.\nFix: change the time zone back to what it was and run the installer again. Or, if you know that it is the setup screen of Wavesmith, end it: kill %s\n' "$PID_VALUE" "$PID_VALUE" >&2
   exit 1
 }
 

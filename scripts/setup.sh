@@ -40,12 +40,14 @@ fail() { printf '❌ %s\n' "$1"; exit 1; }
 warn() { printf '⚠️  %s\n' "$1"; }
 
 # The web UI reads data/setup-progress.json while this script runs.
+# It says which process that is (cli/process-note.ts): one that is gone is not under way any more.
+SETUP_PROCESS="$(node --disable-warning=ExperimentalWarning --experimental-strip-types "$ROOT/cli/process-note.ts" "$$" 2>/dev/null || true)"
 write_progress() {
   local phase="$1" percent="$2" eta="$3" message="$4" running="$5"
   [[ -n "${PROGRESS_FILE:-}" ]] || return 0
   mkdir -p "$(dirname "$PROGRESS_FILE")"
   PHASE="$phase" PERCENT="$percent" ETA="$eta" MESSAGE="$message" RUNNING="$running" \
-    PROGRESS_OUT="$PROGRESS_FILE" node << 'NODE' || true
+    PROCESS="$SETUP_PROCESS" PROGRESS_OUT="$PROGRESS_FILE" node << 'NODE' || true
 const fs = require("node:fs");
 const num = (value) => {
   if (value == null || value === "" || value === "null") return null;
@@ -59,6 +61,7 @@ const body = {
   etaSeconds: num(process.env.ETA),
   message: process.env.MESSAGE || "Setting up Wavesmith",
   updatedAt: new Date().toISOString(),
+  process: JSON.parse(process.env.PROCESS || "null"),
 };
 const out = process.env.PROGRESS_OUT;
 fs.writeFileSync(`${out}.tmp`, JSON.stringify(body));

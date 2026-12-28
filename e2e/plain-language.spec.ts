@@ -14,7 +14,7 @@ async function settingsWith(page: Page, more: Record<string, unknown>) {
 
 test("Settings opens with plain words, and the engine's facts behind Details", async ({ page }) => {
   await settingsWith(page, { lastGeneration: { seconds: 92, takes: 2, songSeconds: 30 } });
-  await expect(page.getByText("Wavesmith does everything on the computer it runs on, unless you choose a service below.")).toBeVisible();
+  await expect(page.getByText("It contacts another one only for what you choose below: a service, a download, or a check for updates.")).toBeVisible();
   await expect(page.getByTestId("last-generation")).toHaveText("1:32 min for 2 songs of 0:30 min");
   await expect(page.getByTestId("engine-details")).toBeHidden();
   await page.locator("details", { has: page.getByTestId("engine-details") }).locator("summary").first().click();

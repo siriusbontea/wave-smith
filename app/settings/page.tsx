@@ -8,8 +8,8 @@ export default function SettingsPage() {
       <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Settings</p>
       <h1 className="mt-1 text-2xl font-semibold tracking-tight">This computer</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        Wavesmith does everything on the computer it runs on, unless you choose a service below. Each service is optional
-        and uses your own account.
+        Wavesmith does its work on the computer it runs on. It contacts another one only for what you choose below: a
+        service, a download, or a check for updates. Each service is optional and uses your own account.
       </p>
       <div className="mt-6">
         <SettingsView />

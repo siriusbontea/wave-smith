@@ -12,6 +12,7 @@ import { readProcessIdentity } from "../cli/identity.ts";
 import type { CliIo } from "../cli/io.ts";
 import * as kept from "../cli/kept-build.ts";
 import { lockDir, lockIsHeld, updateLockDir } from "../cli/lock.ts";
+import { hideAddress, originAddress, originPlace, withoutLogins } from "../cli/origin.ts";
 import { serializePid } from "../cli/pid.ts";
 import { updateCommands } from "../cli/plans.ts";
 import { realIo } from "../cli/real-io.ts";
@@ -114,7 +115,6 @@ function copy({ fails = "", running = true, ...more }: { fails?: string; running
   const keepText = io.replaceText;
   io.replaceText = (file, text) => (inCopy(file) ? real : { replaceText: keepText }).replaceText(file, text);
   const file = `${io.stateDir}/wavesmith.pid`;
-  const record = serializePid({ supervisorPid: 7, enginePid: null, appPid: null, port: 3000, startedAt: "sup", engineStartedAt: null, appStartedAt: null });
   if (running) io.written[file] = record;
   const spawn = io.spawnSupervisor;
   io.spawnSupervisor = (extra) => {
@@ -134,6 +134,8 @@ function copy({ fails = "", running = true, ...more }: { fails?: string; running
   };
   return { io, events, note: () => readUpdateRecord(io.written[updateRecordPath(io.stateDir)] ?? null) };
 }
+
+const record = serializePid({ supervisorPid: 7, enginePid: null, appPid: null, port: 3000, startedAt: "sup", engineStartedAt: null, appStartedAt: null });
 
 /** Every file of the copy with its text and time, .git included. */
 function everything(): string[] {
@@ -181,13 +183,95 @@ describe("wavesmith update --check", () => {
     expect(await check()).toMatchObject({ code: 0, status: "cannot", current: null, message: expect.stringContaining("no .git folder") });
   });
 
+  it("names the place it asks without contacting it, and never the whole address", () => {
+    expect(originAddress(realIo().git)).toBe(origin);
+    const place = (address: string) => originPlace(address);
+    expect(place(origin)).toEqual({ name: "a folder on this computer", local: true });
+    expect(place("file:///srv/copy.git").local).toBe(true);
+    for (const address of ["https://github.com/ada/w.git", "https://ada:secret@GitHub.com/ada/w.git", "git@github.com:ada/w.git", "ssh://git@github.com:22/ada/w.git", "github.com:ada/w.git"]) {
+      expect(place(address), address).toEqual({ name: "github.com", local: false });
+    }
+    expect(place("http://127.0.0.1:3189/w.git")).toEqual({ name: "127.0.0.1", local: true });
+    expect(place("http://[::1]:3189/w.git").local).toBe(true);
+    expect(place("https://127.0.0.1.example.com/w.git").local).toBe(false);
+    git(root, "checkout", "-q", "--detach");
+    expect(originAddress(realIo().git)).toBeNull();
+  });
+
+  it("never shows a part of an address that could be a secret", () => {
+    const said = (address: string, text: string) => {
+      const git = ((args: string[]) => ({ code: 0, stdout: args[0] === "ls-remote" ? address : "main", stderr: "" })) as CliIo["git"];
+      return hideAddress(git)?.(text) ?? null;
+    };
+    // Not written as an address should be, or a name from the settings of ssh.
+    const odd = [
+      "https://user:pa/ss@github.com/x", "https://ada:p@ss/w@github.com/x", "https://ada:p@ss.word/w@github.com/x", "https://ada:12/ss@github.com/x",
+      "https://ada:p?ss@github.com/x", "https://ada:12#ss@github.com/x", "https://ada:p ss@github.com/x", "https://ada:p\\ss@github.com/x",
+      "https://ss/w@github.com/x", "https://p.ss:80/w@github.com/x", "https://github.com/x?token=ss", "ada:p@ss:w@github.com:x", "ada:pass/x@github.com:x",
+      "gh:ada/w.git", "git@work:ada/w.git", "git@github.com-work:ada/w.git", "ext::sh -c pass", "https://pass", "pass:x",
+    ];
+    for (const address of odd) {
+      expect(originPlace(address), address).toEqual({ name: null, local: false });
+      expect(said(address, `fatal: unable to access '${address}': Could not resolve host: ss`), address).toBeNull();
+    }
+    for (const address of ["https://ada:secret@github.com/ada/w.git", "https://secret@github.com/ada/w.git", "secret@github.com:ada/w.git", "https://ada:s'secret@github.com/ada/w.git"]) {
+      expect(originPlace(address), address).toEqual({ name: "github.com", local: false });
+      expect(said(address, `fatal: unable to access '${address}': no answer`), address).toMatch(/^fatal: unable to access '.*github\.com.*': no answer$/);
+      expect(said(address, `From ${address}\nfatal: '${address}'`), address).not.toMatch(/secret|ada:/);
+    }
+    expect(said("/srv/w.git", "From /srv/w")).toBe("From /srv/w");
+  });
+
+  it("shows nothing of an odd address in its answer, its log and its note", async () => {
+    // Nobody is there: the port is closed, and no name is looked up.
+    const address = "http://eve:pa/55word@127.0.0.1:9/w.git";
+    git(root, "remote", "set-url", "origin", address);
+    const { io } = copy();
+    expect(await run(["update"], io)).toBe(1);
+    expect(io.err).toContain("Wavesmith could not ask whether there is a newer version.\nFix: check the internet connection");
+    expect(io.out + io.err + io.log + JSON.stringify(io.written)).not.toMatch(/55word|eve:|git said/);
+    expect((await realIo().step("git", ["pull", "--ff-only"])).code).not.toBe(0);
+    const log = fs.readFileSync(path.join(dir, "state", "wavesmith.log"), "utf8");
+    expect(log).toContain("Its own words are left out here, because the address of this copy is not written in a usual way.");
+    expect(log).not.toMatch(/55word|eve/);
+  });
+
+  it("cleans an address whose password has two quote marks in it", () => {
+    const line = "fatal: unable to access 'https://ada:s'ab'cd@github.com/x.git/': no answer";
+    expect(withoutLogins(line)).toBe("fatal: unable to access 'https://github.com/x.git/': no answer");
+    const git = ((args: string[]) => ({ code: 0, stdout: args[0] === "ls-remote" ? "https://ada:s'ab'cd@github.com/x.git" : "main", stderr: "" })) as CliIo["git"];
+    expect(hideAddress(git)!(line)).toBe("fatal: unable to access 'github.com': no answer");
+    expect(hideAddress(git)!("ada:s'ab'cd@github.com:x.git")).toBe("github.com:x.git");
+  });
+
+  it("a hanging question ends at its limit, and says so", async () => {
+    publish({ "app.txt": "two\n" });
+    // The real way to git, with a program in the place of ssh that never answers.
+    vi.stubEnv("GIT_SSH_COMMAND", "sleep 30 #");
+    git(root, "remote", "set-url", "origin", "ssh://git@example.invalid/w.git");
+    const began = Date.now();
+    expect(realIo().git(["ls-remote", "origin"], {}, 700)).toMatchObject({ late: true });
+    expect(Date.now() - began).toBeLessThan(5000);
+    const limits: (number | undefined)[] = [];
+    const { io, events } = copy();
+    const real = io.git;
+    io.git = (args, more, limit) => {
+      if (args[0] !== "ls-remote") return real(args, more, limit);
+      limits.push(limit);
+      return { code: 1, stdout: "", stderr: "spawnSync git ETIMEDOUT", late: true };
+    };
+    expect(await run(["update"], io)).toBe(1);
+    expect(io.err).toBe("Wavesmith asked whether there is a newer version, and got no answer within 2 minutes. So it stopped asking.\nFix: check the internet connection, then try again.\n");
+    expect([limits, events]).toEqual([[120_000], []]);
+  });
+
   it("fails only when the question did not get through", async () => {
     fs.renameSync(origin, `${origin}-gone`);
     expect(await check()).toMatchObject({ code: 1, status: "no-answer", message: expect.stringContaining("Fix: check the internet connection") });
   });
 
   it("takes --json only where there is one answer", async () => {
-    for (const args of [["update", "--json"], ["start", "--json"], ["start", "--check"], ["stop", "--background"]]) {
+    for (const args of [["start", "--json"], ["start", "--check"], ["stop", "--background"]]) {
       const { io } = copy();
       expect(await run(args, io), args.join(" ")).toBe(1);
       expect(io.out).toContain("Unknown option");
@@ -211,7 +295,7 @@ describe("wavesmith update", () => {
     const { io: still } = copy({ running: false });
     expect(await run(["update"], still)).toBe(0);
     expect(still.spawned).toBe(0);
-    expect(still.out).toContain("Wavesmith is updated. To start it: wavesmith start\n");
+    expect(still.out).toContain("Wavesmith is updated.\nTo start it: wavesmith start\n");
   });
 
   it.each([
@@ -299,7 +383,7 @@ describe("wavesmith update", () => {
       return true;
     };
     expect(await run(["update"], io)).toBe(0);
-    expect(seen).toEqual(["download", "download", "packages", "library", "build", "start", "menu-bar"]);
+    expect(seen).toEqual([null, "download", "download", "packages", "library", "build", "start", "menu-bar"]);
     const last = note()!;
     expect(last).toMatchObject({ status: "updated", from, to, message: "Wavesmith is updated, and it is running again." });
     expect(Date.parse(last.finishedAt!)).toBeGreaterThanOrEqual(Date.parse(last.startedAt));
@@ -391,6 +475,168 @@ describe("wavesmith update", () => {
     }
     // No answer is no reason to wait.
     expect(await run(["update"], copy({ songInProgress: async () => null }).io)).toBe(0);
+  });
+
+  it("update waits while a setup or a download is under way, as for a song", async () => {
+    const before = head();
+    publish({ "app.txt": "two\n" });
+    const setup = { "setup-progress.json": JSON.stringify({ running: true, process: { pid: 77, startedAt: "installer" } }) };
+    for (const args of [["update"], ["update", "--background"]]) {
+      const never = { spawnUpdate: () => { throw new Error("started"); } };
+      const downloads = copy({ ...never, downloadInProgress: async (port) => port === 3000 });
+      const sets = copy(never);
+      const read = sets.io.readText;
+      sets.io.readText = (file) => setup[path.basename(file) as keyof typeof setup] ?? read(file);
+      const known = sets.io.processIdentity;
+      sets.io.processIdentity = (pid) => (pid === 77 ? { command: "bash scripts/setup.sh", startedAt: "installer" } : known(pid));
+      const at = sets.io.modifiedAt;
+      sets.io.modifiedAt = (file) => (path.basename(file) in setup ? Date.now() : at(file));
+      for (const [{ io, events, note }, now] of [[downloads, "Wavesmith is downloading a model right now"], [sets, "Wavesmith is being set up right now"]] as const) {
+        expect(await run(args, io), now).toBe(1);
+        expect(io.err).toMatch(new RegExp(`^${now}, so it was not updated\\. Nothing was changed\\.\nWhen the .* is done, run: wavesmith update\n$`));
+        expect([events, io.execs, head(), read(".next/BUILD_ID") ?? "build-one"]).toEqual([[], [], before, "build-one"]);
+        expect(note()).toMatchObject({ status: "failed", message: expect.stringContaining(now) });
+      }
+    }
+    // An app from before this question does not say.
+    expect(await run(["update"], copy({ downloadInProgress: async () => null }).io)).toBe(0);
+  });
+
+  it("a song that begins right before the stop is not lost", async () => {
+    publish({ "app.txt": "two\n" });
+    let asked = 0;
+    const { io, events } = copy({ songInProgress: async () => (asked += 1) > 1 });
+    expect(await run(["update"], io)).toBe(1);
+    expect([events, io.execs, asked]).toEqual([[], [], 2]);
+  });
+
+  it("the record is written when the update begins, before anybody is asked, and pages have time to see it", async () => {
+    publish({ "app.txt": "two\n" });
+    const { io, note, events } = copy();
+    const seen: unknown[] = [];
+    const lookUp = io.git;
+    io.git = (args, more) => {
+      if (args[0] === "ls-remote" && seen.length === 0) seen.push(note());
+      return lookUp(args, more);
+    };
+    const waits: number[] = [];
+    io.sleep = (ms) => {
+      if (events.length === 0) waits.push(ms);
+    };
+    const began = Date.now();
+    expect(await run(["update"], io)).toBe(0);
+    expect(seen).toEqual([expect.objectContaining({ status: "running", step: null, finishedAt: null })]);
+    const { startedAt } = seen[0] as { startedAt: string };
+    expect(Date.parse(startedAt)).toBeGreaterThanOrEqual(began);
+    expect(note()).toMatchObject({ status: "updated", startedAt });
+    expect(Math.max(...waits)).toBeGreaterThan(3000);
+  });
+
+  it("keeps only the lines of that update, and none that the app wrote before it", async () => {
+    publish({ "app.txt": "two\n" });
+    const { io, note } = copy({ fails: "pull" });
+    io.log = "GET /api/songs 200\nsomething else went wrong\n";
+    io.logText = () => io.log;
+    io.step = async () => (io.appendLog("fatal: no answer\n"), { code: 1 });
+    expect(await run(["update"], io)).toBe(1);
+    expect(note()!.log).toEqual(["$ git pull --ff-only", "fatal: no answer"]);
+  });
+
+  it("no answer from this version is not nothing under way: it is asked again, and then left running", async () => {
+    publish({ "app.txt": "two\n" });
+    const same = { runningApp: async () => ({ build: "build-one", setupCommand: null }) };
+    let asks = 0;
+    const quiet = copy({ ...same, songInProgress: async () => ((asks += 1), null) });
+    expect(await run(["update"], quiet.io)).toBe(1);
+    expect(quiet.io.err).toMatch(/^Wavesmith is busy and does not answer, so it was not updated\. Nothing was changed\.\nWait a moment, then run: wavesmith update\n/);
+    expect([asks, quiet.events, quiet.io.execs, quiet.note()?.name]).toEqual([2, [], [], "busy"]);
+    // The same for the question about a download, and for one that answers nothing at all but was started from this build.
+    const download = copy({ ...same, songInProgress: async () => false, downloadInProgress: async () => null });
+    expect(await run(["update"], download.io)).toBe(1);
+    expect(download.note()?.name).toBe("busy");
+    const silent = copy({ runningApp: async () => "silent" });
+    const at = silent.io.modifiedAt;
+    silent.io.modifiedAt = (file) => (file.endsWith("wavesmith.pid") ? Date.now() : at(file));
+    expect(await run(["update"], silent.io)).toBe(1);
+    expect([silent.note()?.name, silent.events]).toEqual(["busy", []]);
+    // The second answer counts.
+    let tries = 0;
+    const slow = copy({ ...same, songInProgress: async () => ((tries += 1) === 1 ? null : false), downloadInProgress: async () => false });
+    expect(await run(["update"], slow.io)).toBe(0);
+    // An older one may not know the question.
+    publish({ "app.txt": "three\n" });
+    expect(await run(["update"], copy({ runningApp: async () => ({ build: "build-zero", setupCommand: null }) }).io)).toBe(0);
+  });
+
+  it("start asks about a download before it stops a copy, and about a song and a setup", async () => {
+    const older = { buildId: () => "build-one", runningApp: async () => ({ build: "build-zero", setupCommand: null }) };
+    const setup = JSON.stringify({ running: true, process: { pid: 77, startedAt: "installer" } });
+    for (const [more, words] of [
+      [{ downloadInProgress: async () => true }, "it is downloading a model right now, so it was left running.\nWhen the download is done, run: wavesmith start\n"],
+      [{ songInProgress: async () => true }, "it is making a song right now, so it was left running.\nWhen the song is done, run: wavesmith start\n"],
+      [{ readText: (file: string) => (file.endsWith("setup-progress.json") ? setup : file.endsWith("wavesmith.pid") ? record : null) }, "it is being set up right now, so it was left running.\nWhen the setup is done, run: wavesmith start\n"],
+    ] as const) {
+      const { io, events } = copy({ ...older, ...more });
+      const known = io.processIdentity;
+      io.processIdentity = (pid) => (pid === 77 ? { command: "bash scripts/setup.sh", startedAt: "installer" } : known(pid));
+      const at = io.modifiedAt;
+      io.modifiedAt = (file) => (file.endsWith("setup-progress.json") ? Date.now() : at(file));
+      expect(await run(["start"], io), words).toBe(1);
+      expect(io.err).toContain(words);
+      expect(events).toEqual([]);
+    }
+    const free = copy(older);
+    expect(await run(["start"], free.io)).toBe(0);
+    expect(free.events).toEqual(["stopped", "started build-one at one"]);
+  });
+
+  it("a setup whose process is gone is not under way, and one that can't be judged names the installer", async () => {
+    publish({ "app.txt": "two\n" });
+    const with_ = (process: object | undefined, identity: CliIo["processIdentity"]) => {
+      const made = copy({ running: false, processIdentity: identity });
+      const { readText, modifiedAt } = made.io;
+      made.io.readText = (file) => (file.endsWith("setup-progress.json") ? JSON.stringify({ running: true, process }) : readText(file));
+      made.io.modifiedAt = (file) => (file.endsWith("setup-progress.json") ? Date.now() : modifiedAt(file));
+      return made;
+    };
+    const installer = { pid: 77, startedAt: "one" };
+    const alive = with_(installer, () => ({ command: "bash", startedAt: "one" }));
+    expect(await run(["update"], alive.io)).toBe(1);
+    expect(alive.note()?.name).toBe("setup");
+    const old = with_(undefined, () => null);
+    expect(await run(["update"], old.io)).toBe(1);
+    expect(old.note()?.name).toBe("setup-unsure");
+    expect(old.io.err).toContain("Fix: if it is no longer running, run the installer again: cd ~/Wavesmith && ./scripts/install.sh\n");
+    expect(old.io.err).not.toMatch(/restart|computer again/);
+    // Gone, or its number belongs to another program now.
+    for (const now of [null, { command: "vim", startedAt: "two" }]) {
+      expect(await run(["update"], with_(installer, () => now).io)).toBe(0);
+      publish({ "app.txt": `${now?.command}\n` });
+    }
+  });
+
+  it("the step that an update was in is known when the update is gone, and only while it is at work", async () => {
+    const real = realIo();
+    expect(real.stepLeft()).toBe(false);
+    const step = real.step("sleep", ["1"]);
+    expect(real.stepLeft()).toBe(true);
+    await step;
+    expect(real.stepLeft()).toBe(false);
+  });
+
+  it("keeps the last lines of the step that failed, without a login", async () => {
+    publish({ "app.txt": "two\n" });
+    const { io, note } = copy({ fails: "build" });
+    const step = io.step;
+    io.step = async (command, args) => {
+      if (args.includes("build")) io.appendLog(`${"x\n".repeat(50)}\x1b[31mhttps://ada:secret@example.com/ is odd\x1b[0m\nModule not found\n`);
+      return step(command, args);
+    };
+    io.logText = () => io.log;
+    expect(await run(["update"], io)).toBe(1);
+    const { log } = note()!;
+    expect(log).toHaveLength(25);
+    expect(log.slice(-2)).toEqual(["https://example.com/ is odd", "Module not found"]);
   });
 
   it("nothing newer stops nothing, also with a song in progress, and restarts only a copy older than its build", async () => {
@@ -543,7 +789,7 @@ describe("wavesmith update", () => {
   });
 
   it("a step gets none of what Next and pnpm set for the app", () => {
-    const env = { PATH: "/bin", HOME: "/h", PORT: "3000", NODE_ENV: "production", npm_command: "exec", npm_config_registry: "r", NEXT_RUNTIME: "nodejs", __NEXT_PROCESSED_ENV: "1", NEXT_TELEMETRY_DISABLED: "1", WAVESMITH_DAEMON: "1", WAVESMITH_STATE_DIR: "/s" };
+    const env = { PATH: "/bin", HOME: "/h", PORT: "3000", NODE_ENV: "production", npm_command: "exec", npm_config_registry: "r", NEXT_RUNTIME: "nodejs", __NEXT_PROCESSED_ENV: "1", NEXT_TELEMETRY_DISABLED: "1", WAVESMITH_DAEMON: "1", WAVESMITH_STARTED_WITH: "PATH", WAVESMITH_STATE_DIR: "/s" };
     expect(cleanEnv(env)).toEqual({ PATH: "/bin", HOME: "/h", PORT: "3000", npm_config_registry: "r", NEXT_TELEMETRY_DISABLED: "1", WAVESMITH_STATE_DIR: "/s" });
   });
 
@@ -617,6 +863,135 @@ describe("the build and the files", () => {
     const mine = head();
     expect(await run(["update"], copy({ fails: "build" }).io)).toBe(1);
     expect([head(), read(".next/BUILD_ID"), builtFrom(copy().io).status]).toEqual([mine, "build-one", "older"]);
+  });
+
+  it("an update that did not finish has a state of its own for programs, and start and status name it", async () => {
+    const line = "The last update did not finish. To finish it: wavesmith update\n";
+    const fine = copy().io;
+    expect(await run(["start"], fine)).toBe(0);
+    expect(await run(["status"], fine)).toBe(0);
+    expect(fine.out).not.toContain("did not finish");
+    pulled();
+    const asked = copy().io;
+    expect(await run(["update", "--check", "--json"], asked)).toBe(0);
+    expect(JSON.parse(asked.out)).toMatchObject({ status: "unfinished", current: { commit: head() }, latest: { commit: head() } });
+    for (const command of ["start", "status"]) {
+      const { io, events } = copy();
+      expect(await run([command], io), command).toBe(0);
+      expect(io.out.endsWith(line), io.out).toBe(true);
+      expect(events, command).toEqual([]);
+      const meanwhile = copy({ updateRunning: () => command === "status" }).io;
+      if (command === "status") {
+        await run([command], meanwhile);
+        expect(meanwhile.out).not.toContain(line);
+      }
+    }
+    // Something newer than that is simply newer.
+    publish({ "app.txt": "three\n" });
+    const newer = copy().io;
+    await run(["update", "--check", "--json"], newer);
+    expect(JSON.parse(newer.out).status).toBe("newer");
+  });
+
+  it("start names wavesmith update when its build fails", async () => {
+    pulled();
+    const { io } = copy({ running: false });
+    io.exec = () => ({ code: 1 });
+    expect(await run(["start"], io)).toBe(1);
+    expect(io.err).toMatch(/^The build failed\.\nFix: wavesmith update\n/);
+  });
+
+  /** An update that was killed with Wavesmith stopped: the note still says that it runs, and the build that works is set aside. */
+  const cutShort = (before: string, more: Parameters<typeof copy>[0] = {}) => {
+    kept.keepBuild(root, before);
+    const made = copy({ running: false, ...more });
+    made.io.written[updateRecordPath(made.io.stateDir)] = JSON.stringify({ startedAt: "2026-12-28T10:00:00.000Z", finishedAt: null, from: before, to: null, status: "running", step: "build", message: "" });
+    return made;
+  };
+
+  it("start finishes an update that was killed, or goes back, and waits for the step that was left", async () => {
+    const before = head();
+    const commit = pulled();
+    let left = 5;
+    const asked: string[] = [];
+    const finished = cutShort(before, { stepLeft: () => left > 0, sleep: () => void (left -= 1), packagesPresent: () => false });
+    const lookUp = finished.io.git;
+    finished.io.git = (args, ...more) => (asked.push(args[0]!), lookUp(args, ...more));
+    expect(await run(["start"], finished.io), finished.io.err).toBe(0);
+    expect(finished.io.out).toMatch(/^The last update was ended in the middle, and its last step is still at work\. Waiting until that is done\.\nThe last update was ended in the middle\. It is finished first/);
+    expect(left).toBe(0);
+    expect(finished.events).toEqual(["started build-two at two"]);
+    expect([head(), kept.hasKeptBuild(root), finished.note()]).toEqual([commit, false, expect.objectContaining({ status: "updated", name: "updated-running", from: before, to: commit })]);
+    // Nobody asked for a newer version.
+    expect(asked).not.toContain("ls-remote");
+    expect(finished.io.execs.map((args) => args.join(" "))).toEqual(["pnpm install --config.confirm-modules-purge=false --prefer-offline", "pnpm db:migrate", "pnpm build"]);
+
+    // One that was ended after its build only has to be started.
+    git(root, "reset", "-q", "--hard", commit);
+    fs.mkdirSync(path.join(root, ".next-before-update"));
+    fs.writeFileSync(here(".next-before-update/BUILD_ID"), "build-one");
+    fs.writeFileSync(here(".next-before-update/WAVESMITH_COMMIT"), `${before}\n`);
+    const built = copy({ running: false });
+    built.io.written[updateRecordPath(built.io.stateDir)] = JSON.stringify({ startedAt: "2026-12-28T10:00:00.000Z", status: "running" });
+    expect(await run(["start"], built.io)).toBe(0);
+    expect([built.io.execs, built.events, kept.hasKeptBuild(root)]).toEqual([[], ["started build-two at two"], false]);
+
+    // It can't be built.
+    fs.rmSync(here(".next"), { recursive: true });
+    buildAt("build-one", seconds() - 3600);
+    const back = cutShort(before, { fails: "build" });
+    expect(await run(["start"], back.io)).toBe(0);
+    expect([head(), read(".next/BUILD_ID"), back.events, kept.hasKeptBuild(root)]).toEqual([before, "build-one", ["started build-one at one"], false]);
+    expect(back.note()).toMatchObject({ status: "went-back", name: "went-back-running", failed: "build" });
+
+    // It was ended before the files changed: there is nothing to finish.
+    const same = cutShort(before);
+    expect(await run(["start"], same.io)).toBe(0);
+    expect([same.io.execs.some((args) => args.includes("build")), read(".next/BUILD_ID"), same.events]).toEqual([false, "build-one", ["started build-one at one"]]);
+    expect(same.note()).toMatchObject({ status: "went-back", name: "put-back-running", failed: null });
+
+    // The step that was left does not end: nothing is touched.
+    git(root, "pull", "-q", "--ff-only");
+    const stuck = cutShort(before, { stepLeft: () => true });
+    expect(await run(["start"], stuck.io)).toBe(1);
+    expect([stuck.io.execs, stuck.events, stuck.note()?.name]).toEqual([[], [], "step-still-running"]);
+  });
+
+  it("stop sees a start that is under way: it waits until there is something to end, and never says that nothing runs", async () => {
+    // It builds for a while, and then opens the app.
+    const building = copy({ running: false });
+    let waited = 0;
+    building.io.startRunning = () => waited < 6;
+    building.io.sleep = () => {
+      if ((waited += 1) === 4) building.io.spawnSupervisor({});
+    };
+    expect(await run(["stop"], building.io)).toBe(0);
+    expect(building.io.out).toMatch(/^Wavesmith is starting\. It is stopped as soon as that is possible\..*\nWavesmith stopped\.\n$/);
+    expect(building.events).toEqual(["started build-one at one", "stopped"]);
+    // It ends without opening anything.
+    let left = 3;
+    const failed = copy({ running: false, startRunning: () => left > 0, sleep: () => void (left -= 1) });
+    expect(await run(["stop"], failed.io)).toBe(0);
+    expect(failed.io.out).toContain("\nWavesmith is not running.\n");
+    // It takes longer than any start.
+    const stuck = copy({ running: false, startRunning: () => true });
+    expect(await run(["stop"], stuck.io)).toBe(1);
+    expect(stuck.io.out + stuck.io.err).not.toContain("not running");
+    expect(stuck.io.err).toContain("Wavesmith is still starting, so it was not stopped.");
+    // The one that is up already is not waited for.
+    const up = copy({ startRunning: () => true, sleep: () => { throw new Error("waited"); } });
+    up.io.pidAlive = () => false;
+    expect(await run(["stop"], up.io)).toBe(0);
+    expect(up.events).toEqual(["stopped"]);
+  });
+
+  it("stop leaves an update alone, which would open Wavesmith again", async () => {
+    for (const running of [true, false]) {
+      const { io, events } = copy({ running, updateRunning: () => true });
+      expect(await run(["stop"], io)).toBe(1);
+      expect(io.out + io.err).toContain("Wavesmith is being updated right now. The update ends by itself, and starts Wavesmith again if it was running.\n");
+      expect(events).toEqual([]);
+    }
   });
 
   it("start builds first when the build is older than the files, and names wavesmith update when that fails", async () => {
@@ -747,7 +1122,7 @@ describe("the build and the files", () => {
     expect(String(await new Promise((resolve) => update.stdout.once("data", resolve)))).toContain("To leave it, press Control-C.");
     process.kill(-update.pid!, "SIGINT");
     expect(await ended).toBe("SIGINT");
-    expect([head(), read(".next/BUILD_ID"), fs.existsSync(updateRecordPath(state)), lockIsHeld(updateLockDir(state), readProcessIdentity)]).toEqual([before, "build-one", false, false]);
+    expect([head(), read(".next/BUILD_ID"), readUpdateRecord(fs.readFileSync(updateRecordPath(state), "utf8")), lockIsHeld(updateLockDir(state), readProcessIdentity)]).toEqual([before, "build-one", expect.objectContaining({ status: "running", step: null }), false]);
 
     const { io, events } = copy();
     io.holdSignals = () => events.push("held");

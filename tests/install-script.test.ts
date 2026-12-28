@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NODE_MIN } from "../cli/doctor.ts";
+import { setupState } from "../cli/setup-running.ts";
 import { WEIGHT_FILES } from "../cli/weights.ts";
 import { waitFor } from "./wait";
 
@@ -339,7 +340,7 @@ esac`;
    * A demo copy, up to the end. Its command is a stand-in that is running until it is stopped, and `calls`
    * has what was asked of it and of git and pnpm, in order.
    */
-  async function overCopy({ system, leftPort = "", json = true, first = "running", stop = "", build = "exit 0", song = false }: { system: "Linux" | "Darwin"; leftPort?: string; json?: boolean; first?: string; stop?: string; build?: string; song?: boolean }) {
+  async function overCopy({ system, leftPort = "", json = true, first = "running", stop = "", build = "exit 0", song = false, busy }: { system: "Linux" | "Darwin"; leftPort?: string; json?: boolean; first?: string; stop?: string; build?: string; song?: boolean; busy?: string | null }) {
     let calls: string[] = [];
     let keptBuild = true;
     let namesPort: string | null = null;
@@ -386,7 +387,7 @@ esac`;
 state="$(cat "$HOME/state")"
 [ "$state" = hidden ] && { [ -e "$HOME/pulled" ] && state=older || state=stopped; }
 case "$*" in
-  "status --json") port=3183; [ "$state" = stopped ] && port=3000; ${json ? `echo '{"state":"'$state'","port":'$port'}'` : 'echo "Unknown option: --json"; exit 1'} ;;
+  "status --json") port=3183; [ "$state" = stopped ] && port=3000; ${json ? `echo '{"state":"'$state'","port":'$port'${busy === undefined ? "" : `,"busy":${JSON.stringify(busy)}`}}'` : 'echo "Unknown option: --json"; exit 1'} ;;
   status) case "$state" in running) echo "Wavesmith is running."; echo "App    http://127.0.0.1:3183" ;; lost) echo "A Wavesmith is running on port 3000, but the record of it is gone, so wavesmith stop can't end it." ;; stopped) echo "Wavesmith is not running." ;; *) echo "$state" ;; esac ;;
   stop) echo "wavesmith stop" >>"$HOME/calls"; ${stop || 'echo stopped >"$HOME/state"; echo "Wavesmith stopped."'} ;;
   __menu-bar) echo "wavesmith menu bar" >>"$HOME/calls" ;;
@@ -457,6 +458,26 @@ esac
     expect(next.text).toContain("  PORT=3183 wavesmith start\n\nThat opens http://127.0.0.1:3183 when the app is ready.\n");
     expect(next.namesPort).toBeNull();
     expect(still.text).toContain("That opens http://127.0.0.1:3000 when the app is ready.\n");
+  }, 60_000);
+
+  it("the installer asks about a download, a setup and a song before it stops a copy", async () => {
+    for (const [busy, words] of [
+      ["download", "Wavesmith is downloading a model right now, so it was left running."],
+      ["setup", "Another installation of Wavesmith is under way"],
+      ["song", "Wavesmith is making a song right now, so it was left running."],
+      ["busy", "Wavesmith is busy and does not answer, so it was left running."],
+    ] as const) {
+      const done = await overCopy({ system: "Linux", busy });
+      expect(done.status, busy).not.toBe(0);
+      expect(done.text).toContain(words);
+      expect(done.calls, busy).toEqual([]);
+    }
+    // Nothing of that, or a setup that can't be judged, for which the installer is the way on.
+    for (const busy of [null, "setup-unsure"]) {
+      const done = await overCopy({ system: "Linux", busy });
+      expect(done.status, done.text).toBe(0);
+      expect(done.calls[0]).toBe("wavesmith stop");
+    }
   }, 60_000);
 
   it.each(["Darwin", "Linux"] as const)("the installer refuses when that copy could not be stopped, with its words, and changes nothing (%s)", async (system) => {
@@ -848,6 +869,23 @@ describe("setup state", () => {
     fs.writeFileSync(file, JSON.stringify({ running: false, phase: "failed", message: "Setup stopped before it finished." }));
     expect(spawnSync("bash", [script, file], { encoding: "utf8" }).status).toBe(0);
     expect(JSON.parse(fs.readFileSync(file, "utf8")).phase).toBe("failed");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("notes the process that writes it, so that one that was killed can be told from one under way", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wavesmith-setup-state-"));
+    const file = path.join(dir, "setup-progress.json");
+    const text = fs.readFileSync(path.join(root, "scripts/setup.sh"), "utf8");
+    // As it is in the script, up to the end of the function.
+    const writes = text.slice(text.indexOf("SETUP_PROCESS="), text.indexOf("# WAVESMITH_PROGRESS_BEGIN"));
+    const ran = spawnSync("bash", ["-c", `ROOT=${JSON.stringify(root)}\nPROGRESS_FILE=${JSON.stringify(file)}\n${writes}\nwrite_progress setup null null Installing 1\necho $$\nread -r _`], { encoding: "utf8", input: "\n" });
+    const note = JSON.parse(fs.readFileSync(file, "utf8")) as { running: boolean; process: { pid: number; startedAt: string } };
+    expect(note).toMatchObject({ running: true, process: { pid: Number(ran.stdout), startedAt: expect.stringMatching(/\d/) } });
+    // It has ended since.
+    expect(setupState(JSON.stringify(note), Date.now())).toBe("no");
+    expect(setupState(JSON.stringify({ ...note, process: null }), Date.now())).toBe("unsure");
+    // The installer notes itself the same way before it calls that script.
+    expect(fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8")).toMatch(/process: JSON\.parse\(process\.argv\[2\][^]*?cli\/process-note\.ts" "\$\$"/);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

@@ -136,15 +136,19 @@ in_own_folder() {
 # How the copy in DEST is: running, older, partly, unsure, updating or stopped. RUNNING_PORT is its port,
 # when it says so. A stopped one names the usual port.
 RUNNING_PORT=""
+# What would be lost if it was stopped: song, setup, download or busy. "?" when this copy does not say.
+RUNNING_BUSY="?"
 copy_state() {
   local answer
   COPY_STATE="stopped"
   RUNNING_PORT=""
+  RUNNING_BUSY="?"
   [[ -d "$DEST/node_modules" && -x "$DEST/scripts/wavesmith" ]] || return 0
   answer="$("$DEST/scripts/wavesmith" status --json 2>/dev/null </dev/null || true)"
   if [[ "$answer" =~ \"state\":\"([a-z]+)\" ]]; then
     COPY_STATE="${BASH_REMATCH[1]}"
     if [[ "$answer" =~ \"port\":([0-9]+) ]]; then RUNNING_PORT="${BASH_REMATCH[1]}"; fi
+    if [[ "$answer" =~ \"busy\":(null|\"([a-z-]+)\") ]]; then RUNNING_BUSY="${BASH_REMATCH[2]}"; fi
     return 0
   fi
   # A command from before --json. It can say this in words only.
@@ -183,9 +187,19 @@ stop_running() {
     printf '❌ Wavesmith is being updated right now. Wait until that is done, then run the installer again.\n' >&2
     return 1
   fi
-  # Without an answer it goes on, as wavesmith start does.
+  case "$RUNNING_BUSY" in
+    download) printf '❌ Wavesmith is downloading a model right now, so it was left running. When the download is done, run the installer again.\n' >&2; return 1 ;;
+    setup) printf '❌ Another installation of Wavesmith is under way, so this one ended. When that one is done, run the installer again if something is missing.\n' >&2; return 1 ;;
+    busy)
+      printf '❌ Wavesmith is busy and does not answer, so it was left running. Wait a moment, then run the installer again.\n   If it stays like this, type wavesmith stop first.\n' >&2
+      return 1
+      ;;
+  esac
+  # An older copy does not say. Without an answer it goes on, as wavesmith start does.
   jobs=""
-  if [[ "$COPY_STATE" != "unsure" && -n "$port" ]]; then
+  if [[ "$RUNNING_BUSY" == "song" ]]; then
+    jobs='"status":"running"'
+  elif [[ "$RUNNING_BUSY" == "?" && "$COPY_STATE" != "unsure" && -n "$port" ]]; then
     jobs="$(curl -fsS --noproxy '*' --max-time 6 "http://127.0.0.1:${port}/api/jobs" 2>/dev/null || true)"
   fi
   if [[ "$jobs" =~ \"status\":\"(running|queued)\" ]]; then
@@ -829,9 +843,11 @@ main() {
     etaSeconds: null,
     message: "Installing the music engine. The first download is about 15 GB of models, in two parts.",
     updatedAt: new Date().toISOString(),
+    // Without it, a setup that was killed would look like one that is under way.
+    process: JSON.parse(process.argv[2] || "null"),
   };
   fs.writeFileSync(process.argv[1], JSON.stringify(body));
-  ' "$progress"
+  ' "$progress" "$(node --disable-warning=ExperimentalWarning --experimental-strip-types "$DEST/cli/process-note.ts" "$$" 2>/dev/null || true)"
 
     if "$DEST/scripts/setup-ui.sh" start; then
       local ready=0

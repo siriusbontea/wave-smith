@@ -5,6 +5,7 @@
  */
 
 import { noteBuild, notePackagesChange } from "./built-from.ts";
+import { menuWords } from "./menu-words.ts";
 import { realIo } from "./real-io.ts";
 import { run } from "./run.ts";
 import { supervise } from "./supervise.ts";
@@ -22,6 +23,12 @@ if (argv[0] === "__supervise") {
 } else if (argv[0] === "__packages-change") {
   notePackagesChange(realIo());
 } else {
-  const code = await run(argv, realIo());
+  const fromMenu = process.env.WAVESMITH_FROM_MENU === "1";
+  delete process.env.WAVESMITH_FROM_MENU;
+  const io = realIo();
+  const { stdout, stderr } = io;
+  // Not what a program reads, or what an update keeps for Terminal.
+  if (fromMenu && argv[0] !== "update") Object.assign(io, { stdout: (text: string) => stdout(menuWords(text)), stderr: (text: string) => stderr(menuWords(text)) });
+  const code = await run(argv, io);
   process.exit(code);
 }

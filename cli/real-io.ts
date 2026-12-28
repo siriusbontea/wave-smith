@@ -11,6 +11,7 @@ import { readEnvFiles } from "./envfile.ts";
 import { commandHasMarker, readProcessIdentity, SUPERVISOR_MARKER } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { dropKeptBuild, hasKeptBuild, keepBuild, keptCommit, putBuildBack } from "./kept-build.ts";
+import { hideAddress } from "./origin.ts";
 import { lockDir, lockIsHeld, releaseLock, takeStartLock, updateLockDir } from "./lock.ts";
 import { classifyDelete, commitDelete, deleteClassifyEnv } from "./uninstall-guard.ts";
 import { readShortDisk } from "./memory-room.ts";
@@ -30,6 +31,8 @@ export function realIo(): CliIo {
   // Made when something is about to be written: looking at the state leaves nothing behind.
   const makeStateDir = () => fs.mkdirSync(stateDir, { recursive: true });
   const logPath = path.join(stateDir, "wavesmith.log");
+  /** The step of an update that is at work: it goes on when the update itself is killed. */
+  const stepPath = path.join(stateDir, "update-step.json");
   const setupUi = (action: "status" | "stop") =>
     spawnSync("bash", [path.join(root, "scripts", "setup-ui.sh"), action], {
       stdio: ["ignore", "ignore", action === "status" ? "inherit" : "ignore"],
@@ -139,9 +142,17 @@ export function realIo(): CliIo {
     releaseStartLock() {
       releaseLock(lockDir(stateDir));
     },
-    async waitUntilAnswering(port, budgetMs) {
+    startRunning() {
+      return lockIsHeld(lockDir(stateDir), readProcessIdentity);
+    },
+    async waitUntilAnswering(port, budgetMs, pid) {
       const deadline = Date.now() + budgetMs;
       while (Date.now() < deadline) {
+        try {
+          process.kill(pid, 0);
+        } catch {
+          return false;
+        }
         const addresses = listenAddresses(port);
         if (addresses.includes("127.0.0.1") || addresses.includes("::1")) {
           return waitFor(`http://127.0.0.1:${port}/api/health`, deadline - Date.now());
@@ -196,6 +207,15 @@ export function realIo(): CliIo {
         const { jobs } = (await response.json()) as { jobs?: unknown };
         if (!response.ok || !Array.isArray(jobs)) return null;
         return jobs.some((job: { status?: unknown } | null) => job?.status === "running" || job?.status === "queued");
+      } catch {
+        return null;
+      }
+    },
+    async downloadInProgress(port) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/update`, { signal: AbortSignal.timeout(ASK_LIMIT_MS) });
+        const { downloading } = (await response.json()) as { downloading?: unknown };
+        return response.ok && typeof downloading === "boolean" ? downloading : null;
       } catch {
         return null;
       }
@@ -297,10 +317,12 @@ export function realIo(): CliIo {
         // Already gone.
       }
     },
-    git(args, env) {
+    git(args, env, limitMs) {
       const result = spawnSync("git", args, {
         cwd: root,
         encoding: "utf8",
+        // A connection through ssh has no limit of its own, and can wait for ever.
+        ...(limitMs ? { timeout: limitMs } : {}),
         maxBuffer: 64 * 1024 * 1024,
         env: cleanEnv(process.env, {
           // Its words are read here. And a look must not write to the copy.
@@ -314,7 +336,8 @@ export function realIo(): CliIo {
           ...env,
         }),
       });
-      return { code: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr || result.error?.message || "" };
+      const late = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+      return { code: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr || result.error?.message || "", ...(late ? { late } : {}) };
     },
     step(command, args, { shielded = false } = {}) {
       // The program that prepares the library makes no folder, and fails when there is none yet.
@@ -331,19 +354,62 @@ export function realIo(): CliIo {
           // Through this process, so that a step does not fail when the window it was typed in is closed.
           stdio: [command === "git" ? "inherit" : "ignore", "pipe", "pipe"],
         });
+        const startedAt = child.pid ? readProcessIdentity(child.pid)?.startedAt : undefined;
+        if (startedAt) this.replaceText(stepPath, JSON.stringify({ pid: child.pid, startedAt }));
+        const hide = command === "git" ? hideAddress(this.git) : (text: string) => text;
+        const tell = (text: string) => {
+          process.stderr.write(text);
+          appendLog(text);
+        };
+        let ended = false;
+        const end = (code: number) => {
+          if (ended) return;
+          ended = true;
+          clearTimeout(limit);
+          fs.rmSync(stepPath, { force: true });
+          if (!hide && code !== 0) tell("git could not do this step. Its own words are left out here, because the address of this copy is not written in a usual way.\n");
+          resolve({ code });
+        };
+        // The programs for the packages give up on a connection by themselves. One of git through ssh may not.
+        const limit = setTimeout(() => {
+          if (command !== "git") return;
+          tell(`This step took longer than ${GIT_STEP_LIMIT_MS / 60_000} minutes, so it was ended.\n`);
+          child.kill("SIGTERM");
+          // What git had started can still hold its output open.
+          for (const out of [child.stdout, child.stderr]) out?.destroy();
+          end(1);
+        }, GIT_STEP_LIMIT_MS);
+        limit.unref();
         for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
-          from?.on("data", (chunk: Buffer) => {
-            to.write(chunk);
-            appendLog(chunk.toString("utf8"));
+          const say = (text: string) => {
+            to.write(text);
+            appendLog(text);
+          };
+          // git prints the address it asks. A line at a time, so that none is cut in two.
+          let rest = "";
+          from?.setEncoding("utf8").on("data", (text: string) => {
+            if (!hide) return;
+            if (command !== "git") return say(text);
+            const lines = (rest + text).split("\n");
+            rest = lines.pop() ?? "";
+            for (const line of lines) say(hide(`${line}\n`));
           });
+          from?.on("end", () => rest && hide && say(hide(rest)));
         }
         child.on("error", (error) => {
-          process.stderr.write(`${error.message}\n`);
-          appendLog(`${error.message}\n`);
-          resolve({ code: 1 });
+          tell(`${error.message}\n`);
+          end(1);
         });
-        child.on("close", (code) => resolve({ code: code ?? 1 }));
+        child.on("close", (code) => end(code ?? 1));
       });
+    },
+    stepLeft() {
+      try {
+        const { pid, startedAt } = JSON.parse(readText(stepPath) ?? "null") as { pid: number; startedAt: string };
+        return readProcessIdentity(pid)?.startedAt === startedAt;
+      } catch {
+        return false;
+      }
     },
     appendLog,
     beginUpdate() {
@@ -463,6 +529,8 @@ export function realIo(): CliIo {
   };
 }
 
+/** Longer than any download of a new version should take. Until it ends, nothing else can be started. */
+const GIT_STEP_LIMIT_MS = 30 * 60_000;
 /** Many small files on a slow disk take long to add up. The size is a help, not a condition. */
 const MEASURE_LIMIT_MS = 30_000;
 /**

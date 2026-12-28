@@ -6,10 +6,20 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { setupIsRunning } from "@/cli/setup-running";
+import { setupIsRunning, setupState, type SetupState } from "@/cli/setup-running";
 import { interpretSetup, type SetupView } from "@/lib/setup/progress";
 
 export { STALE_AFTER_MS } from "@/cli/setup-running";
+
+/** For an update, which says something else when that can't be told (cli/setup-running.ts). */
+export function readSetupState(dataDir: string): SetupState {
+  try {
+    const file = path.join(/*turbopackIgnore: true*/ dataDir, "setup-progress.json");
+    return setupState(fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8"), fs.statSync(/*turbopackIgnore: true*/ file).mtimeMs);
+  } catch {
+    return "no";
+  }
+}
 
 export function readSetupStatus(dataDir: string): SetupView {
   try {

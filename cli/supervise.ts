@@ -128,6 +128,9 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
         ...process.env,
         PORT: env.PORT,
         HOSTNAME: env.HOSTNAME,
+        // An update that the app starts leaves out what was added after this, such as the values of .env.
+        // It also tells the app that it was opened by this command (lib/update).
+        WAVESMITH_STARTED_WITH: Object.keys(process.env).join(","),
         // So that the app can tell an engine that is not up yet from one that is not running.
         ...(enginePid ? { WAVESMITH_ENGINE_PID: String(enginePid) } : {}),
       },

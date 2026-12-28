@@ -11,7 +11,7 @@ const SMALL = "acestep-5Hz-lm-0.6B";
 const STANDARD = "acestep-5Hz-lm-1.7B";
 const LARGE = "acestep-5Hz-lm-4B";
 
-const LINE = "To get it, open Terminal and type wavesmith stop. Then paste this line and press Return: cd ~/Wavesmith && ./scripts/install.sh";
+const LINE = "To get it, open Terminal, paste this line and press Return: cd ~/Wavesmith && ./scripts/install.sh";
 
 /** The demo answer, turned into the one of a Mac with an engine. */
 async function pretend(page: Page, change: (report: SystemReport) => void): Promise<{ sent: unknown[]; report: SystemReport }> {

@@ -49,7 +49,7 @@ export interface UninstallInspect {
 const OWN_TOOL = /^(uv|node|node-v[\d.]+|pnpm-[\d.]+|download\.\w+)$/;
 export const OWN_TOOL_LINKS = ["bin/node", "bin/pnpm", "bin/uv"] as const;
 /** What the wavesmith command and the setup page put in the state folder. */
-const OWN_STATE = /^(root|update\.json(\.new)?|wavesmith\.(pid|log)|setup-ui\.(pid(\.\w+)?|log)|installer-port|(start|update)\.lock(\.stale\.\d+)?)$/;
+const OWN_STATE = /^(root|update(-step)?\.json(\.new)?|wavesmith\.(pid|log)|setup-ui\.(pid(\.\w+)?|log)|installer-port|(start|update)\.lock(\.stale\.\d+)?)$/;
 
 function contains(folder: string, target: string): boolean {
   const rel = path.relative(folder, target);

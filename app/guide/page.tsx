@@ -73,7 +73,7 @@ const commands = (mac: boolean): [string, string][] => [
   ["wavesmith stop", "Stops both."],
   ["wavesmith status", "Says whether they are running."],
   ["wavesmith open", "Opens the page."],
-  ["wavesmith update", "Gets the newest version. Your songs stay."],
+  ["wavesmith update", "Gets the newest version, and starts Wavesmith again if it was running. Your songs stay."],
   ["wavesmith doctor", "Checks this computer and prints a fix for each problem."],
   ["wavesmith logs", "Shows the recent log, the app's own notes on what it did."],
   ["wavesmith uninstall", `Removes ${mac ? "the menu bar app, the login item and this command" : "this command, its log and the tools the installer downloaded for it"}. It asks before it deletes songs or models, and gives their size. At the end it says what it removed, what stays, and a line that removes the Wavesmith folder. The Wavesmith folder stays, with the settings file .env in it.`],
@@ -609,7 +609,7 @@ const sections = (lines: Lines): Section[] => [
         <p>
           <B>From the menu bar.</B> The installer puts Wavesmith in the Applications folder inside your home folder. Open it,
           and a music note appears at the top of the screen, with <B>Start</B>, <B>Stop</B>, <B>Open Wavesmith</B>,{" "}
-          <B>Status</B>, <B>Launch at Login</B> and <B>Quit</B>. Quit only removes the note. Use Stop to stop Wavesmith.
+          <B>Status</B>, <B>Check for Updates…</B>, <B>Launch at Login</B> and <B>Quit</B>. Quit only removes the note. Use Stop to stop Wavesmith.
         </p>
         <p>
           The first time, macOS may refuse to open it, because the app is not signed. Right-click it, choose <B>Open</B>, then{" "}
@@ -642,6 +642,60 @@ const sections = (lines: Lines): Section[] => [
         <Shot name="first-visit" alt="The first visit: a small window over the Create page, Step 1 of 4, with Skip tour and Next.">
           The first time, a short tour shows you around.
         </Shot>
+      </>
+    ),
+  },
+  {
+    id: "updating",
+    title: "Update Wavesmith",
+    body: (
+      <>
+        <Steps>
+          <li>
+            On {lines.mac ? "the Mac" : "the computer"}, open <To href="/settings#updates">Settings</To>, go to <B>Updates</B> and press{" "}
+            <B>Check for updates</B>. The line beside it names the site that is asked.
+          </li>
+          <li>
+            If there is a newer version, press <B>Update and restart</B>, then <B>Update now</B>.
+          </li>
+          <li>Leave the page open. Wavesmith stops for a few minutes, comes back by itself, and the page says how it went.</li>
+        </Steps>
+        <Shot
+          name="updates"
+          alt="The Updates panel: the version that runs, A newer version is available with the button Update and restart, Check for updates, and the switch Check for a newer version once a day, turned off."
+        >
+          The version and the days are examples.
+        </Shot>
+        <Points>
+          <li>Your songs and settings stay.</li>
+          <li>
+            If something does not work, the version from before is put back and started again. The page says so, and{" "}
+            <B>Details</B> shows what was printed before it stopped.
+          </li>
+          <li>An update waits while a song is being made or a model is being downloaded. The page says so beside the button.</li>
+          <li>
+            Wavesmith never asks for a newer version by itself, unless you turn on <B>Check for a newer version once a day</B>.
+            Then a dot on Settings tells you when there is one. It is never installed without you.
+          </li>
+          <li>
+            If the last update did not finish, for example because the computer was switched off, the same panel offers{" "}
+            <B>Finish the update</B>. If Wavesmith was stopped then, start it: that finishes the update first, or puts the
+            version from before back.
+          </li>
+          <li>
+            If a setup of Wavesmith was broken off, <To href="#installer">run the installer again</To>. It goes on where it stopped.
+          </li>
+          <li>
+            {lines.mac ? (
+              <>
+                <B>Check for Updates…</B> in the menu bar does the same, also when Wavesmith is stopped. In Terminal it is{" "}
+              </>
+            ) : (
+              "In Terminal it is "
+            )}
+            <code>wavesmith update</code>.
+          </li>
+        </Points>
       </>
     ),
   },
@@ -729,16 +783,13 @@ const sections = (lines: Lines): Section[] => [
             )}
           </li>
           <li>
-            Type <code>wavesmith stop</code> and press Return. If it says that Wavesmith is not running, or that the command was
-            not found, go on.
-          </li>
-          <li>
             {lines.folder ? "Paste this line and press Return:" : "In Wavesmith’s folder, type this line and press Return:"}
           </li>
         </Steps>
         <Line lines={lines} run={lines.installer} testId="guide-setup-command" />
         <p>
-          When it says that Wavesmith is installed, type <code>wavesmith start</code>. If that command is not found, open a new
+          If Wavesmith is running, the installer stops it and starts it again. While a song is being made it changes nothing, and
+          says so. If it was not running, type <code>wavesmith start</code> at the end. If that command is not found, open a new
           Terminal window first.
         </p>
         <p>

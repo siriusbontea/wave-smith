@@ -46,10 +46,11 @@ export function StudioNav() {
         <nav aria-label="Create, edit, and library" className="ws-nav-links flex min-w-0 flex-wrap items-center sm:gap-1">
           {LINKS.map((link) => {
             const active = link.current(pathname);
+            const mark = link.href === "/settings" ? health?.update?.mark : null;
             return (
               <Link
                 key={link.href}
-                href={link.href}
+                href={mark ? "/settings#updates" : link.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "inline-flex min-h-6 items-center rounded-md px-1! py-1.5 text-sm sm:px-3!",
@@ -57,6 +58,12 @@ export function StudioNav() {
                 )}
               >
                 {link.label}
+                {mark ? (
+                  <>
+                    <span className="ml-1 size-2 shrink-0 self-center rounded-full bg-current" aria-hidden="true" data-testid="update-dot" />
+                    <span className="sr-only">{mark === "newer" ? ", a newer version is available" : ", the last update did not finish"}</span>
+                  </>
+                ) : null}
               </Link>
             );
           })}

@@ -67,7 +67,7 @@ export function decideStart(input: {
     // What Wavesmith started itself is ruled out before this, so wavesmith stop would not help.
     return {
       action: "refuse",
-      message: `Port ${input.port} is already in use on ${input.listeners.join(", ")}, by a program that wavesmith start did not open.`,
+      message: `Port ${input.port} is already in use on ${input.listeners.join(", ")}, by a program that Wavesmith did not open.`,
       fix: `Close that program, then run: wavesmith start\nIf lsof is installed, this names it: lsof -nP -iTCP:${input.port} -sTCP:LISTEN`,
     };
   }

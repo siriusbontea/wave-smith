@@ -26,12 +26,23 @@ import { forPhone, readShortDisk } from "@/lib/setup/memory-room";
 import { setupHint } from "@/lib/setup-hints";
 import { runningBuild } from "@/lib/setup/running-build";
 import { setupCommand } from "@/lib/setup/setup-command";
+import { updateNotice, type UpdateNotice } from "@/lib/update/service";
+import pkg from "@/package.json";
 
 export const dynamic = "force-dynamic"; // health must never be statically cached
 
 /** Lyrics availability probed at most every 30 s — keep /api/health snappy
  *  under the UI's 1 s job polling without hammering Ollama. */
 let lyricsCache: { available: boolean; at: number } | null = null;
+
+function updateState(): UpdateNotice | null {
+  try {
+    return updateNotice();
+  } catch {
+    // A broken settings table must not take down the readiness probe.
+    return null;
+  }
+}
 
 export async function GET(req?: Request) {
   let dbOk = false;
@@ -108,9 +119,9 @@ export async function GET(req?: Request) {
   // Names the install folder, so only for the computer itself.
   const installer = onMac ? setupCommand() : null;
   const short = env.MOCK_ENGINE || musicEngine.id !== "local" ? null : readShortDisk(engine.modelsInitialized);
+  const update = dbOk ? updateState() : null;
   const body = {
     app: "ok",
-    version: "0.1.0",
     db: dbOk ? "ok" : "error",
     mockEngine: env.MOCK_ENGINE,
     // Demo mode has nothing to install.
@@ -138,8 +149,9 @@ export async function GET(req?: Request) {
     // Only for songs made here. Demo mode loads no engine.
     shortDisk: onMac ? short : forPhone(short),
     setupCommand: installer,
-    // For `wavesmith start`, which compares it with the build on the disk.
-    ...(onMac ? { build: runningBuild() } : {}),
+    // A phone is told neither the version nor that there is a newer one, only that Wavesmith is
+    // about to be away. `build` is for `wavesmith start`, which compares it with the build on the disk.
+    ...(onMac ? { version: pkg.version, build: runningBuild(), update } : { update: update?.running ? { mark: null, running: true } : null }),
     phone: { enabled: phoneOn, listening: phoneOn && phoneGatewayListening() },
     timestamp: Date.now(),
   };

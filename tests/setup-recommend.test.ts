@@ -161,8 +161,8 @@ describe("the message says how to get Standard", () => {
     const command = "cd ~/Wavesmith && ./scripts/install.sh";
     for (const standardThere of [true, false]) {
       const { stop } = decidePlanningLoad({ choice: null, fallback: STANDARD, whole: () => false, standardThere, command });
-      expect(stop).toContain("open Terminal and type wavesmith stop. ");
-      expect(stop).toContain("hen paste this line and press Return: ");
+      expect(stop).toMatch(/[Oo]pen Terminal, paste this line and press Return: /);
+      expect(stop).not.toContain("wavesmith stop");
       expect(stop!.endsWith(command)).toBe(true);
     }
   });

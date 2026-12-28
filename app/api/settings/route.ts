@@ -40,6 +40,8 @@ import { getLyricsClient } from "@/lib/lyrics";
 import { lastGeneration } from "@/lib/queue/stats";
 import { writerModel } from "@/lib/lyrics/writer-model";
 import { authorizeWrite, classifyRequest, rejectedResponse, requestHost } from "@/lib/phone/access";
+import { askIfDue } from "@/lib/update/daily";
+import { setDaily, UPDATE_SETTING_PREFIX } from "@/lib/update/service";
 
 export const dynamic = "force-dynamic";
 
@@ -70,7 +72,7 @@ export async function GET(req: Request) {
     }));
   const lyricsAvailable = await getLyricsClient().available().catch(() => false);
   const settings = Object.fromEntries(
-    Object.entries(listSettings()).filter(([key]) => !viaPhone || !key.startsWith(SERVICE_SETTING_PREFIX)),
+    Object.entries(listSettings()).filter(([key]) => !viaPhone || !(key.startsWith(SERVICE_SETTING_PREFIX) || key.startsWith(UPDATE_SETTING_PREFIX))),
   );
   const grokKey = readGrokApiKey();
   const mode = getConnectionMode();
@@ -133,6 +135,8 @@ const PatchSchema = z
   .object({
     theme: z.enum(["dark", "light", "system"]).optional(),
     onboardingComplete: z.boolean().optional(),
+    /** Ask once a day whether there is a newer version. Off until somebody turns it on. */
+    dailyUpdateCheck: z.boolean().optional(),
     connectionMode: z.enum(CONNECTION_MODES).optional(),
     lyricsPolicy: z.enum(["standard", "unrestricted"]).optional(),
     /** Stored only in the gitignored data dir. Empty string clears the file. */
@@ -202,6 +206,11 @@ export async function PATCH(req: Request) {
   if (parsed.data.theme !== undefined) setSetting("theme", parsed.data.theme);
   if (parsed.data.onboardingComplete !== undefined) {
     setSetting("onboarding_complete", parsed.data.onboardingComplete ? "1" : "0");
+  }
+  if (parsed.data.dailyUpdateCheck !== undefined) {
+    setDaily(parsed.data.dailyUpdateCheck);
+    // The first time right away, and not again for a day. Nobody waits for the answer here.
+    void askIfDue();
   }
   if (parsed.data.connectionMode !== undefined) setConnectionMode(parsed.data.connectionMode);
   if (parsed.data.lyricsPolicy !== undefined) setLyricsPolicy(parsed.data.lyricsPolicy);

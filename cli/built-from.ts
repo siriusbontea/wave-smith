@@ -6,6 +6,7 @@
  * git keeps when each version came into this folder, and the build has a time of its own.
  */
 import type { CliIo } from "./io.ts";
+import type { UpdateName } from "./update-names.ts";
 
 /** It goes with the build: the next one clears its folder first. The id says which build it is about. */
 const NOTE = ".next/WAVESMITH_BUILT_FROM";
@@ -21,21 +22,29 @@ export interface BuiltFrom {
   commit: string | null;
 }
 
-type Look = Pick<CliIo, "root" | "git" | "readText" | "modifiedAt" | "buildId" | "buildPresent">;
+export type Look = Pick<CliIo, "root" | "git" | "readText" | "modifiedAt" | "buildId" | "buildPresent">;
 
 export function headCommit(io: Pick<CliIo, "git">): string | null {
   const answer = io.git(["rev-parse", "--verify", "HEAD"]);
   return answer.code === 0 ? answer.stdout.trim() || null : null;
 }
 
+/** What the note says, when it is about the build that is there. `commit` is null when it was not known. */
+export function buildNote(io: Pick<CliIo, "root" | "readText" | "buildId">): { commit: string | null; unsure: boolean } | null {
+  const [commit = "", build, packages] = (io.readText(`${io.root}/${NOTE}`) ?? "").split("\n");
+  if (!build || build !== io.buildId()) return null;
+  return { commit: /^[0-9a-f]{40,64}$/.test(commit) ? commit : null, unsure: packages === UNSURE };
+}
+
 export function builtFrom(io: Look): BuiltFrom {
   if (!io.buildPresent()) return { status: "none", commit: null };
   const head = headCommit(io);
-  const [commit = "", build, packages] = (io.readText(`${io.root}/${NOTE}`) ?? "").split("\n");
-  if (build && build === io.buildId()) {
-    if (!/^[0-9a-f]{40,64}$/.test(commit)) return { status: "unknown", commit: null };
+  const note = buildNote(io);
+  if (note) {
+    const { commit, unsure } = note;
+    if (!commit) return { status: "unknown", commit: null };
     if (!head) return { status: "unknown", commit };
-    return { status: commit !== head ? "older" : packages === UNSURE ? "unknown" : "current", commit };
+    return { status: commit !== head ? "older" : unsure ? "unknown" : "current", commit };
   }
   const built = (io.modifiedAt(`${io.root}/.next/BUILD_ID`) ?? 0) / 1000;
   return head && built > 0 ? byTime(io, head, built) : { status: "unknown", commit: null };
@@ -69,6 +78,25 @@ export function noteBuild(io: Write, packages: boolean): void {
   const commit = headCommit(io);
   if (commit) write(io, commit, packages);
 }
+
+export type Unfinished = Extract<UpdateName, `unfinished-${string}`>;
+
+/**
+ * Why the files that are here are not what runs from them, or null when nothing speaks against it.
+ * `sure` leaves out what is only not proven, for a place that has nobody's question to answer.
+ */
+export function unfinished(io: Look & Pick<CliIo, "hasKeptBuild">, sure = false): Unfinished | null {
+  if (io.hasKeptBuild()) return "unfinished-update";
+  const { status } = builtFrom(io);
+  if (status === "current" || (sure && status !== "older")) return null;
+  return status === "unknown" ? "unfinished-unsure" : "unfinished-build";
+}
+
+export const UNFINISHED: Record<Unfinished, string> = {
+  "unfinished-update": "The last update did not finish.",
+  "unfinished-unsure": "The newest files are here, but it is not certain that the last update or install finished.",
+  "unfinished-build": "The newest files are here, but Wavesmith was not built from them yet.",
+};
 
 /** Before the packages change without the build: until the next build, nothing says that the two fit. */
 export function notePackagesChange(io: Write): void {

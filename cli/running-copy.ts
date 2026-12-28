@@ -41,14 +41,6 @@ export function outdatedText(port: number): { detail: string; fix: string } {
   };
 }
 
-/** Why an older copy is not restarted now. */
-export function restartLater(command: "start" | "open"): string {
-  return (
-    "Wavesmith has to be restarted, but it is making a song right now, so it was left running.\n" +
-    `When the song is done, run: wavesmith ${command}\nTo end it now, and lose that song: wavesmith stop\n`
-  );
-}
-
 /** A process that listens on 127.0.0.1, and what is certain about it. */
 export interface PortListener {
   pid: number;
@@ -130,18 +122,18 @@ export function lostText({ port, pids, elsewhere, byHand, silent }: Omit<LostCop
   if (silent) {
     return {
       detail: `The program on port ${port} is not answering. It may be a Wavesmith that is busy or still starting.`,
-      fix: "wait a moment, then run: wavesmith status\nIf it stays like this, close that program or restart this computer.",
+      fix: "wait a moment, then run: wavesmith status\nIf it stays like this, close that program.",
     };
   }
-  const kill = pids.length > 0 ? `end it with: kill ${pids.join(" ")}\nOr restart this computer.` : "restart this computer.";
+  const end = pids.length > 0 ? `end it with: kill ${pids.join(" ")}` : `close the program that uses port ${port}. If lsof is installed, this names it: lsof -nP -iTCP:${port} -sTCP:LISTEN`;
   return {
     detail:
       `A Wavesmith is running on port ${port}, ` +
       (elsewhere
         ? "from another folder. This command can't stop it."
         : byHand
-          ? "and this command has no record of it, so wavesmith stop can't end it. That is normal for a copy that was started another way, for example with pnpm dev."
+          ? "and there is no record of it, so it can't be ended from here. That is normal for a copy that was started another way, for example with pnpm dev."
           : "but the record of it is gone, and it is not certain which folder it runs from. So it was left alone."),
-    fix: `if it runs in a Terminal window, press Control-C there. If not, ${kill}`,
+    fix: `if it runs in a Terminal window, press Control-C there. If not, ${end}`,
   };
 }

@@ -100,6 +100,9 @@ export function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
       return true;
     },
     releaseStartLock() {},
+    startRunning() {
+      return false;
+    },
     async waitUntilAnswering() {
       return true;
     },
@@ -118,6 +121,9 @@ export function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     async songInProgress() {
       return null as boolean | null;
     },
+    async downloadInProgress() {
+      return null as boolean | null;
+    },
     signalOnly(pid: number) {
       alive.delete(pid);
     },
@@ -125,6 +131,9 @@ export function fakeIo(overrides: Partial<CliIo> = {}): CliIo & {
     git: originWith("b".repeat(40)),
     async step(command: string, args: string[]): Promise<{ code: number }> {
       return io.exec(command, args);
+    },
+    stepLeft() {
+      return false;
     },
     appendLog(text: string) {
       io.log += text;

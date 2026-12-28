@@ -45,6 +45,8 @@ export interface JobView {
 }
 
 export interface HealthView {
+  /** The build that answers. Not told to a phone. */
+  build?: string | null;
   app: string;
   db: string;
   mockEngine: boolean;
@@ -80,6 +82,8 @@ export interface HealthView {
   /** The line that runs the installer again. Null on a paired phone. */
   setupCommand?: string | null;
   phone?: { enabled: boolean; listening?: boolean };
+  /** What the mark on Settings is about, and whether an update is under way. A paired phone only gets the second. */
+  update?: { mark: "newer" | "unfinished" | null; running: boolean } | null;
 }
 
 export interface EnhanceView {

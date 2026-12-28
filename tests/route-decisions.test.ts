@@ -59,6 +59,9 @@ const DECISIONS: Record<string, Decision> = {
   "GET /api/system": { write: "reads", phone: "refused", why: "The hardware and the models of the computer." },
   "PATCH /api/system": computerOnly("Which models are used is decided at the computer."),
   "POST /api/system/download": computerOnly("It downloads gigabytes."),
+  "GET /api/update": { write: "reads", phone: "refused", why: "The version, and whether there is a newer one." },
+  "POST /api/update/check": computerOnly("It contacts the site that this copy came from."),
+  "POST /api/update/start": computerOnly("It stops Wavesmith for a few minutes and installs programs."),
 };
 
 type Handler = (req: Request, ctx: { params: Promise<Record<string, string | string[]>> }) => Response | Promise<Response>;

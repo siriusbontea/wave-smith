@@ -2,41 +2,46 @@
  * cli/update.ts — `wavesmith update`: ask the origin, stop, fetch, install, build, start again.
  *
  * Nothing is stopped or changed before the origin has answered, when there is nothing newer,
- * and while a song is being made. Nothing newer is only up to date when the build is proven to be
- * made from the files that are here (cli/built-from.ts). Else the update is finished. The build that works is set aside first, with the commit it
- * belongs to, so a step that fails leads back to the version from before, also after an update
- * that was cut short. What is said here goes to the log too, and update.json in the state folder
- * says how far it is. That file is for people and the app: nothing here depends on it.
+ * and while something would be lost: a song, a setup or a model download (cli/busy.ts). Nothing newer
+ * is only up to date when the build is proven to be made from the files that are here (cli/built-from.ts).
+ * Else the update is finished. The build that works is set aside first, with the commit it belongs to, so a
+ * step that fails leads back to the version from before, also after an update that was cut short. What is
+ * said here goes to the log too, and update.json in the state folder says how far it is and how it
+ * ended, with a name for programs (update-names.ts).
  * The library is not taken back: a migration only adds, and older versions ignore that.
  */
-import { builtFrom, headCommit, noteBuild, notePackagesChange } from "./built-from.ts";
+import { builtFrom, headCommit, noteBuild, notePackagesChange, packagesFit, unfinished, UNFINISHED } from "./built-from.ts";
 import type { Flags } from "./args.ts";
+import { restartLater, underWay, updateLater, type Busy } from "./busy.ts";
 import type { CliIo } from "./io.ts";
-import { askOrigin, type OriginAnswer } from "./origin.ts";
+import { askOrigin, withoutLogins, type OriginAnswer } from "./origin.ts";
 import { updateCommands } from "./plans.ts";
-import { restartLater } from "./running-copy.ts";
 import { setupCommand } from "./setup-command.ts";
-import { updateRecordPath, type UpdateRecord, type UpdateStep } from "./update-record.ts";
+import type { SetupState } from "./setup-running.ts";
+import { FAILED, menuText, type FailedStep, type UpdateName } from "./update-names.ts";
+import { readUpdateRecord, updateRecordPath, type UpdateRecord, type UpdateStep } from "./update-record.ts";
 
 /** What an update needs from the other commands. Each says itself what is wrong. */
 export interface UpdateParts {
   /** Ends the running copy. False when that did not work. Quiet: says only what went wrong. */
   stop(io: CliIo, quiet?: boolean): Promise<boolean>;
   start(io: CliIo, port: number): Promise<boolean>;
-  /** The port of the copy that is running, or null. "blocked" when one may be running that can't be ended. */
-  findRunning(io: CliIo): Promise<number | null | "blocked">;
+  /** The port of the copy that is running, or null. The name of the reason when one may be running that can't be ended. */
+  findRunning(io: CliIo): Promise<number | null | UpdateName>;
   /** The port of a running copy that is older than the build on the disk, or null. */
   olderCopy(io: CliIo): Promise<number | null>;
   libraryProblem(io: CliIo): string;
+  setup(io: CliIo): SetupState;
 }
 
-const FAILED: Record<Exclude<UpdateStep, "menu-bar" | "going-back">, string> = {
-  download: "The new version could not be downloaded.",
-  packages: "The parts of the new version could not be installed.",
-  library: "The song library could not be prepared for the new version.",
-  build: "The new version could not be built.",
-  start: "The new version did not start.",
-};
+/** How an update ended. `runs`: Wavesmith runs now. */
+interface Ended {
+  status: UpdateRecord["status"];
+  name: UpdateName;
+  message: string;
+  failed?: FailedStep | null;
+  runs?: boolean;
+}
 
 /** In the order of updateCommands(). */
 const STEPS = ["download", "packages", "library", "build"] as const;
@@ -47,50 +52,50 @@ const STEPS = ["download", "packages", "library", "build"] as const;
  */
 export function cleanEnv(env: Record<string, string | undefined>, more: Record<string, string> = {}): NodeJS.ProcessEnv {
   const theirs =
-    /^(NODE_ENV|NODE_PATH|HOSTNAME|TURBOPACK|INIT_CWD|PNPM_PACKAGE_NAME|npm_(?!config_).*|npm_config_user_agent|__NEXT.*|NEXT_(?!TELEMETRY_DISABLED$).*|WAVESMITH_(DAEMON|SKIP_ENGINE|ENGINE_PID|NO_OPEN|UPDATE_DETACHED|UPDATE_FROM))$/;
+    /^(NODE_ENV|NODE_PATH|HOSTNAME|TURBOPACK|INIT_CWD|PNPM_PACKAGE_NAME|npm_(?!config_).*|npm_config_user_agent|__NEXT.*|NEXT_(?!TELEMETRY_DISABLED$).*|WAVESMITH_(DAEMON|STARTED_WITH|SKIP_ENGINE|ENGINE_PID|NO_OPEN|UPDATE_DETACHED|UPDATE_FROM))$/;
   return { ...Object.fromEntries(Object.entries(env).filter(([name]) => !theirs.test(name))), ...more } as NodeJS.ProcessEnv;
 }
 
 const ask = (io: CliIo) => askOrigin({ git: io.git, root: io.root, home: io.home, hasGitFolder: io.exists(`${io.root}/.git`) });
 
-/** Why a copy with the newest files is not up to date. Null when its build is proven to be made from them. */
-function unfinished(io: CliIo): string | null {
-  if (io.hasKeptBuild()) return "The last update did not finish.";
-  const { status } = builtFrom(io);
-  if (status === "current") return null;
-  return status === "unknown"
-    ? "The newest files are here, but it is not certain that the last update or install finished."
-    : "The newest files are here, but Wavesmith was not built from them yet.";
-}
-
 function askOrFinish(io: CliIo): OriginAnswer {
   const answer = ask(io);
   const why = answer.status === "current" && !io.updateRunning() ? unfinished(io) : null;
-  return why ? { ...answer, status: "newer", message: `${why}\nTo finish it: wavesmith update` } : answer;
+  return why ? { ...answer, status: "unfinished", name: why, message: `${UNFINISHED[why]}\nTo finish it: wavesmith update` } : answer;
 }
 
 /** `wavesmith update --check`. Only a question that did not get through is a failure. */
 export function checkForUpdate(io: CliIo, flags: Pick<Flags, "json">): number {
   const answer = askOrFinish(io);
   const failed = answer.status === "no-answer";
-  if (flags.json) io.stdout(`${JSON.stringify(answer)}\n`);
+  const day = answer.name === "newer" && answer.latest?.date;
+  const menu = day ? `A newer version is available, from ${day}.` : menuText(answer.name);
+  if (flags.json) io.stdout(`${JSON.stringify({ ...answer, menu })}\n`);
   else (failed ? io.stderr : io.stdout)(`${answer.message}\n`);
   return failed ? 1 : 0;
 }
 
 const RUNS_ALREADY = "Wavesmith is being updated already.\nTo see how far it is: wavesmith logs -f\n";
 
+/** `--json`: the last line says how it ended, for a program. `status` is "running" when it goes on by itself. */
 export async function update(plain: CliIo, flags: Flags, parts: UpdateParts): Promise<number> {
-  if (plain.updateRunning()) {
-    plain.stderr(RUNS_ALREADY);
-    return 1;
+  const ended = await updateOnce(plain, flags, parts);
+  if (flags.json) {
+    const { status, name, message, failed = null } = ended;
+    plain.stdout(`${JSON.stringify({ status, name, failed, message: message.trim(), menu: menuText(name, failed) })}\n`);
   }
+  return ended.status === "updated" || ended.status === "running" ? 0 : 1;
+}
+
+async function updateOnce(plain: CliIo, flags: Flags, parts: UpdateParts): Promise<Ended> {
+  const already = (): Ended => {
+    plain.stderr(RUNS_ALREADY);
+    return { status: "failed", name: "already-updating", message: RUNS_ALREADY };
+  };
+  if (plain.updateRunning()) return already();
   // Started by the app that it is about to stop, it would be stopped with it.
   if (flags.background || plain.startedByApp()) return updateApart(plain, flags, parts);
-  if (!plain.beginUpdate()) {
-    plain.stderr(RUNS_ALREADY);
-    return 1;
-  }
+  if (!plain.beginUpdate()) return already();
   try {
     return await updateLocked(plain, parts);
   } finally {
@@ -98,38 +103,70 @@ export async function update(plain: CliIo, flags: Flags, parts: UpdateParts): Pr
   }
 }
 
-/** Decides here what an update decides, because what the other process says is only in the log. */
-async function updateApart(plain: CliIo, flags: Flags, parts: UpdateParts): Promise<number> {
-  const { io, finish } = recorded(plain);
-  const plan = await decide(io, parts);
-  if (plan.kind === "refused") {
-    finish("failed");
-    return 1;
+/** An update was ended in the middle, and what it had set aside is still there. */
+export function wasCutShort(io: CliIo): boolean {
+  return !io.updateRunning() && io.keptCommit() !== null && readUpdateRecord(io.readText(updateRecordPath(io.stateDir)))?.status === "running";
+}
+
+/**
+ * For `wavesmith start` after wasCutShort(): finishes that update without asking for a newer version, or puts
+ * back the version from before. `port`: where Wavesmith is started then. Null when it is not to be started.
+ * Null when another update has begun meanwhile.
+ */
+export async function finishCutShort(plain: CliIo, parts: UpdateParts, port: number | null): Promise<Ended | null> {
+  if (!plain.beginUpdate()) return null;
+  try {
+    return await updateLocked(plain, parts, { port });
+  } finally {
+    plain.endUpdate();
   }
+}
+
+/** Decides here what an update decides, because what the other process says is only in the log. */
+async function updateApart(plain: CliIo, flags: Flags, parts: UpdateParts): Promise<Ended> {
+  const { io, finish, said } = recorded(plain);
+  const plan = await decide(io, parts);
+  if (plan.kind === "refused") return finish("failed", plan.name);
   if (plan.kind === "current" && plan.older === null) {
     io.stdout(`${plan.message}\n`);
-    finish("updated", plan.message);
-    return 0;
+    return finish("updated", "up-to-date", plan.message);
   }
   if (!plain.spawnUpdate(flags.noOpen ? ["--no-open"] : [])) {
     io.stderr("The update could not be started.\nFix: open Terminal and type: wavesmith update\n");
-    finish("failed");
-    return 1;
+    return finish("failed", "not-begun", said());
   }
-  plain.stdout(
+  const message =
     (plan.kind === "current"
       ? "Nothing newer is there. The Wavesmith that is running is older than the one in this folder, and is restarted now.\n"
-      : `The update has started.${plan.port === null ? "" : " Wavesmith starts again by itself."}\n`) + "To see how far it is: wavesmith logs -f\n",
-  );
-  return 0;
+      : `The update has started.${plan.port === null ? "" : " Wavesmith starts again by itself."}\n`) + "To see how far it is: wavesmith logs -f\n";
+  plain.stdout(message);
+  return { status: "running", name: "started", message };
 }
 
 /** A start may build first, and then waits up to 2 minutes for the page. */
 const START_WAIT_SECONDS = 240;
 
-const SONG_FIRST =
-  "Wavesmith is making a song right now, so it was not updated. Nothing was changed.\n" +
-  "When the song is done, run: wavesmith update\nTo end it now, and lose that song: wavesmith stop, then: wavesmith update\n";
+/**
+ * An open page learns from the running app that an update is under way, and asks every 3 seconds.
+ * Without this it would only see that Wavesmith is gone, and say how to start it.
+ */
+const NOTICE_MS = 5000;
+
+/** How much of what a failed step printed is kept for the page. */
+const LOG_LINES = 25;
+
+const installerLine = (io: CliIo) => setupCommand(io.root, io.home);
+
+/** A build can take that long. */
+const LEFT_STEP_SECONDS = 15 * 60;
+
+/** Two steps at once would spoil each other's files. False when the one that was left is still at work after that time. */
+function waitForLeftStep(io: CliIo): boolean {
+  if (!io.stepLeft()) return true;
+  io.stdout("The last update was ended in the middle, and its last step is still at work. Waiting until that is done.\n");
+  for (let i = 0; i < LEFT_STEP_SECONDS * 2 && io.stepLeft(); i += 1) io.sleep(500);
+  return !io.stepLeft();
+}
 
 /** What is said goes to the log too, and how it went into update.json. */
 function recorded(plain: CliIo) {
@@ -148,29 +185,44 @@ function recorded(plain: CliIo) {
   };
   const file = updateRecordPath(io.stateDir);
   const record: UpdateRecord = {
-    startedAt: new Date().toISOString(), finishedAt: null, from: null, to: null, status: "running", step: null, message: "",
+    startedAt: new Date().toISOString(), finishedAt: null, from: null, to: null, status: "running", step: null, name: null, failed: null, message: "", log: [],
   };
   const save = () => io.replaceText(file, `${JSON.stringify(record)}\n`);
   return {
     io,
     record,
+    /** From here on a reader finds this update, and never the one before with the lock of this one. */
+    begin: save,
     note(step: UpdateStep) {
       record.step = step;
       save();
     },
+    said: () => complaints,
     /** Without a message: what was complained about. */
-    finish(status: UpdateRecord["status"], message = complaints) {
-      Object.assign(record, { status, message: message.trim(), finishedAt: new Date().toISOString() });
+    finish(status: UpdateRecord["status"], name: UpdateName, message = complaints, more: { failed?: FailedStep; runs?: boolean } = {}): Ended {
+      const { failed = null, runs = false } = more;
+      Object.assign(record, { status, name, failed, message: message.trim(), finishedAt: new Date().toISOString() });
       save();
+      return { status, name, message, failed, runs };
     },
   };
 }
 
+/**
+ * The end of the log, without colours, and without the logins that an address can have. `from`: where this
+ * update began in it. What the app wrote before that is about something else.
+ */
+function lastLines(log: string | null, from: number): string[] {
+  const all = log ?? "";
+  const text = withoutLogins(all.slice(all.length < from ? 0 : from).slice(-20_000).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""));
+  return text.split(/[\r\n]+/).filter((line) => line.trim()).slice(-LOG_LINES).map((line) => line.trimEnd().slice(0, 300));
+}
+
 type Plan =
-  | { kind: "refused" }
+  | { kind: "refused"; name: UpdateName }
   /** `older`: the port of a running copy that has to be restarted. */
   | { kind: "current"; older: number | null; message: string }
-  | { kind: "go"; port: number | null; answer: OriginAnswer };
+  | { kind: "go"; port: number | null; to: string | null };
 
 /** What an update would do now. It stops and changes nothing, and a refusal has said why. */
 async function decide(io: CliIo, parts: UpdateParts): Promise<Plan> {
@@ -178,21 +230,23 @@ async function decide(io: CliIo, parts: UpdateParts): Promise<Plan> {
   if (answer.status === "cannot" || answer.status === "no-answer" || !answer.current) {
     io.stderr(`${answer.message}\n`);
     io.stdout("Nothing was changed.\n");
-    return { kind: "refused" };
+    return { kind: "refused", name: answer.name };
   }
   if (answer.status === "current" && unfinished(io) === null && io.libraryLoads()) {
     const older = await parts.olderCopy(io);
-    if (older === null || !(await io.songInProgress(older))) return { kind: "current", older, message: answer.message };
-    io.stderr(restartLater("start"));
-    return { kind: "refused" };
+    const waits: Busy | null = older === null ? null : await underWay(io, older, parts.setup(io));
+    if (waits === null) return { kind: "current", older, message: answer.message };
+    io.stderr(restartLater(waits, "start", installerLine(io)));
+    return { kind: "refused", name: waits };
   }
   const port = await parts.findRunning(io);
-  if (port === "blocked") return { kind: "refused" };
-  if (port !== null && (await io.songInProgress(port))) {
-    io.stderr(SONG_FIRST);
-    return { kind: "refused" };
+  if (typeof port === "string") return { kind: "refused", name: port };
+  const waits = await underWay(io, port, parts.setup(io));
+  if (waits) {
+    io.stderr(updateLater(waits, installerLine(io)));
+    return { kind: "refused", name: waits };
   }
-  return { kind: "go", port, answer };
+  return { kind: "go", port, to: answer.latest?.commit ?? null };
 }
 
 /**
@@ -206,8 +260,14 @@ function wayBack(io: CliIo, here: string, build: string | null): string {
   return onTheWay && published.code === 0 && published.stdout.trim() === "0" ? build : here;
 }
 
-async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
-  const { io, record, note, finish } = recorded(plain);
+/** `resume`: finish the one that was cut short, with nothing running. */
+async function updateLocked(plain: CliIo, parts: UpdateParts, resume?: { port: number | null }): Promise<Ended> {
+  const { io, record, begin, note, finish } = recorded(plain);
+  begin();
+  if (!waitForLeftStep(io)) {
+    io.stderr("The last step of the update before is still at work, so nothing was changed.\nFix: wait a few minutes, then run: wavesmith update\n");
+    return finish("failed", "step-still-running");
+  }
   // A start that began before holds its lock until the page answers. No new one begins now.
   let free = io.acquireStartLock();
   if (!free) io.stdout("Wavesmith is starting. The update begins when that is done. To leave it, press Control-C.\n");
@@ -217,47 +277,51 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
   }
   if (!free) {
     io.stderr("Wavesmith is still starting, so nothing was changed.\nFix: wait a moment, then run: wavesmith update\n");
-    finish("failed");
-    return 1;
+    return finish("failed", "still-starting");
   }
   io.releaseStartLock();
-  const plan = await decide(io, parts);
-  if (plan.kind === "refused") {
-    finish("failed");
-    return 1;
-  }
+  const plan: Plan = resume ? { kind: "go", port: resume.port, to: headCommit(io) } : await decide(io, parts);
+  if (plan.kind === "refused") return finish("failed", plan.name);
   if (plan.kind === "current") {
-    if (plan.older !== null && !(await parts.start(io, plan.older))) {
-      finish("failed");
-      return 1;
-    }
+    if (plan.older !== null && !(await parts.start(io, plan.older))) return finish("failed", "not-restarted");
     io.stdout(`${plan.message}\n`);
-    finish("updated", plan.message);
-    return 0;
+    return finish("updated", plan.older === null ? "up-to-date" : "restarted", plan.message, { runs: plan.older !== null });
   }
 
-  const { port, answer } = plan;
-  const here = answer.current?.commit ?? "";
+  const { port, to } = plan;
+  if (port !== null && !resume) {
+    io.sleep(Math.max(0, Date.parse(record.startedAt) + NOTICE_MS - Date.now()));
+    // A song can have been started meanwhile.
+    const waits = await underWay(io, port, parts.setup(io));
+    if (waits) {
+      io.stderr(updateLater(waits, installerLine(io)));
+      return finish("failed", waits);
+    }
+  }
+  const here = headCommit(io) ?? "";
   // An update that was cut short left the build of the version it came from. That one is known to work.
   const kept = io.keptCommit();
   const madeFrom = kept ?? builtFrom(io).commit;
   const before = wayBack(io, here, madeFrom);
   record.from = before;
-  record.to = answer.latest?.commit ?? null;
+  record.to = to;
   // Until here Control-C ends the command, with nothing changed. From here on it goes back.
   io.holdSignals();
-  note("download");
-  if (port !== null) {
+  note(resume ? "packages" : "download");
+  if (resume) {
+    io.stdout("The last update was ended in the middle. It is finished first, which can take a few minutes. Your songs, data/, and .env stay where they are.\n");
+  } else if (port !== null) {
     io.stdout("Stopping Wavesmith before the update. Your songs, data/, and .env stay where they are.\n");
     if (!(await parts.stop(io))) {
       io.stdout("Nothing was changed.\n");
-      finish("failed");
-      return 1;
+      return finish("failed", "not-stopped");
     }
   } else {
     io.stdout("Updating Wavesmith. Your songs, data/, and .env stay where they are.\n");
   }
 
+  // Nothing of this copy runs any more, so what comes from here on is of this update.
+  const logFrom = io.logText()?.length ?? 0;
   let installed = false;
   // While it goes back, a second Control-C must not end the step that puts things in order.
   let shielded = false;
@@ -279,8 +343,10 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
     return false;
   };
 
-  const goBack = async (step: keyof typeof FAILED): Promise<number> => {
+  const goBack = async (step: FailedStep): Promise<Ended> => {
     shielded = true;
+    // Now, because what going back prints comes after it.
+    record.log = lastLines(io.logText(), logFrom);
     note("going-back");
     io.stdout(`\n${FAILED[step]} Going back to the version from before.\n`);
     const tryTo = async (what: () => Promise<boolean>) => {
@@ -299,10 +365,9 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
       return true;
     });
     if (!ready) {
-      const message = `The update did not work, and going back did not work either. Your songs are safe.\nFix: run the installer, which puts Wavesmith in order: ${setupCommand(io.root, io.home)}\n`;
+      const message = `The update did not work, and going back did not work either. Your songs are safe.\nFix: run the installer, which puts Wavesmith in order: ${installerLine(io)}\n`;
       io.stderr(message);
-      finish("failed", message);
-      return 1;
+      return finish("failed", "going-back-failed", message, { failed: step });
     }
     const moved = installed || here !== before;
     const complete = !moved || (await tryTo(() => install(["--prefer-offline"])));
@@ -313,14 +378,30 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
       `The update did not work. ${FAILED[step]} ` +
       (!complete
         ? `The version from before is in place again${port !== null && runs ? ", and it is running" : ""}, but its packages could not all be put back.\n` +
-          `Fix: ${setupCommand(io.root, io.home)}\n`
+          `Fix: ${installerLine(io)}\n`
         : runs
           ? `Wavesmith is as it was before${port === null ? "" : ", and it is running again"}.\nWhat went wrong is in the log: wavesmith logs\n`
           : "The version from before is in place again, but it did not start.\nFix: run wavesmith doctor\n");
     io.stderr(message);
-    finish("went-back", message);
-    return 1;
+    const name = !complete ? "went-back-parts-missing" : !runs ? "went-back-not-started" : port === null ? "went-back" : "went-back-running";
+    return finish("went-back", name, message, { failed: step, runs: port !== null && runs });
   };
+
+  if (resume && kept === here) {
+    // It had not begun to change the files, or had put them back already.
+    const complete = packagesFit(io) || (await install(["--prefer-offline"]));
+    io.putBuildBack();
+    if (!complete) notePackagesChange(io);
+    const runs = port === null || (await parts.start(io, port));
+    const message = !complete
+      ? `The version from before is in place again, but its packages could not all be put back.\nFix: ${installerLine(io)}\n`
+      : runs
+        ? `The last update was ended in the middle. Wavesmith is as it was before${port === null ? "" : ", and it is running again"}.\nTo update it: wavesmith update\n`
+        : "The version from before is in place again, but it did not start.\nFix: run wavesmith doctor\n";
+    (complete && runs ? io.stdout : io.stderr)(message);
+    const name = !complete ? "went-back-parts-missing" : !runs ? "went-back-not-started" : port === null ? "put-back" : "put-back-running";
+    return finish("went-back", name, message, { runs: port !== null && runs });
+  }
 
   try {
     // Before the first change, so that whatever ends this from here on leaves the way back.
@@ -330,12 +411,15 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
     io.stderr(`${(error as Error).message}\n`);
     return goBack("download");
   }
+  // One that was ended after its build only has to be started.
+  const ready = resume !== undefined && builtFrom(io).status === "current";
   for (const [index, command] of updateCommands().entries()) {
     const step = STEPS[index] ?? "build";
+    if (ready || (resume && step === "download")) continue;
     note(step);
     let done: boolean;
     try {
-      done = step === "packages" ? await install() : await runStep(command);
+      done = step === "packages" ? await install(resume ? ["--prefer-offline"] : []) : await runStep(command);
       if (done && step === "download") record.to = headCommit(io);
     } catch (error) {
       io.stderr(`${(error as Error).message}\n`);
@@ -343,7 +427,7 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
     }
     if (!done) return goBack(step);
   }
-  noteBuild(io, true);
+  if (!ready) noteBuild(io, true);
   if (port !== null) {
     note("start");
     io.stdout("\nStarting Wavesmith again.\n");
@@ -354,10 +438,9 @@ async function updateLocked(plain: CliIo, parts: UpdateParts): Promise<number> {
     note("menu-bar");
     await refreshMenuBar(io);
   }
-  const message = port === null ? "Wavesmith is updated. To start it: wavesmith start\n" : "Wavesmith is updated, and it is running again.\n";
+  const message = port === null ? "Wavesmith is updated.\nTo start it: wavesmith start\n" : "Wavesmith is updated, and it is running again.\n";
   io.stdout(`\n${message}`);
-  finish("updated", message);
-  return 0;
+  return finish("updated", port === null ? "updated" : "updated-running", message, { runs: port !== null });
 }
 
 const REOPEN = "The one that is open is still the old one. In the menu bar, choose Quit, then open Wavesmith again.\n";

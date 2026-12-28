@@ -18,7 +18,15 @@ The Homebrew installer inside `scripts/install.sh` has a pin of its own. The not
 
 ## Update a Mac that has Wavesmith already
 
-Type `wavesmith update`. It stops Wavesmith, gets the newest version, builds the page and the menu bar app again, and starts Wavesmith again if it was running. The songs and `.env` stay. When nothing is newer, it says so and stops nothing. While a song is being made, it changes nothing and says how to go on.
+Three ways, and all of them run the same command:
+
+- **In the app:** Settings, **Updates**, **Check for updates**, then **Update and restart**. The page waits, loads itself again and says how it went.
+- **In the menu bar:** **Check for Updates…**, then **Update**. This also works while Wavesmith is stopped.
+- **In Terminal:** `wavesmith update`.
+
+The app and the menu bar have this only once a version with it is installed. A Mac with an older one starts in Terminal.
+
+The command stops Wavesmith, gets the newest version, builds the page and the menu bar app again, and starts Wavesmith again if it was running. The songs and `.env` stay. When nothing is newer, it says so and stops nothing. While a song, a setup or a model download is under way, it changes nothing and says how to go on (`cli/busy.ts`).
 
 **The first update from a version before this one** needs one command more: `wavesmith start`, or `wavesmith open`. The old command does not see its own running copy on a Mac, so it updates underneath it. The new `start` sees that and restarts Wavesmith. The old command does not build the menu bar app either. The next newer version does, and so does the installer.
 
@@ -30,16 +38,32 @@ cd ~/Wavesmith && git pull --ff-only && ./scripts/install.sh
 
 What the command does by itself:
 
-- **The record of the running copy is gone, or can't prove it any more:** `stop`, `start`, `open` and `update` find the copy by its process. They end it only when it is proven to be the app of this folder and the `wavesmith start` of this folder, proven too, is above it. A copy started by hand, one from another folder and one that is not proven are left alone, and the message says what to do.
+- **The record of the running copy is gone, or can't prove it any more:** `stop`, `start`, `open` and `update` find the copy by its process. They end it only when it is proven to be the app of this folder and the `wavesmith start` of this folder, proven too, is above it. A copy started by hand, one from another folder and one that is not proven are left alone, and the message says what to do. On Linux this needs `lsof`: without it, such a copy is only named.
 - **A step fails:** the commit, the build and the packages from before are put back, and Wavesmith is started again if it was running. The library stays as it is, so a migration must only add. A changed file that git tracks is never written over, and neither is a new one, unless `.gitignore` names it: a version that brings a file of such a name replaces it.
-- **The computer goes off during an update:** the build from before is still there, with the commit it belongs to. `wavesmith update` finishes the update, or goes back. `wavesmith start` builds what is missing, and names `wavesmith update` when that fails. When packages are missing too, `start`, `status`, `open` and `doctor` say so and give the installer line.
+- **The computer goes off during an update:** the build from before is still there, with the commit it belongs to. `wavesmith update` finishes the update, or goes back. `wavesmith start` does the same, without asking for a newer version: it installs the packages, prepares the library and builds, or goes back. When only the update was killed, its last step can still be at work; both wait for it, for up to 15 minutes. When packages are missing for another reason, `start`, `status`, `open` and `doctor` say so and give the installer line.
 - **The files are newer than the build,** as after a first update that failed half-way, a failed installer or a `git pull` by hand: `wavesmith update` finishes the job, with packages, library and build, and `--check` does not say "up to date". `wavesmith start` builds first. Each build has a note of its commit. For one without a note, made by the older command or with `pnpm build`, the time of the build is compared with git's own list of when each version came into the folder. When neither proves anything, `update` builds once more, and `start` does not. Files that you changed without a commit are not looked at.
 - **To build again on purpose,** run the installer. `wavesmith update` does nothing when nothing is newer and the build is proven to fit.
 - **Control-C** ends an update as long as nothing was stopped or changed. After that it ends the step that is running, and the update goes back.
 - **The origin can't be asked, or this copy can't be updated:** nothing is stopped or changed, and the message says why. `wavesmith update --check` only asks.
-- **How it went** is in `wavesmith logs`, and in `update.json` in the state folder. For programs: `wavesmith update --check --json` and `wavesmith status --json`. `wavesmith update --background` returns at once and goes on by itself.
+- **How it went** is in `wavesmith logs`, and in `update.json` in the state folder. For programs: `wavesmith update --check --json`, `wavesmith update --json` (its last line) and `wavesmith status --json`. `wavesmith update --background` returns at once and goes on by itself; the app uses it.
+- **Every answer, refusal and end of an update has a name** (`cli/update-names.ts`), in `--json` and in `update.json`, with what it means in plain words for the page and for the menu bar app. A new one needs a new name there; without its words the build fails.
+- **Before a running copy is stopped,** `update`, `start` and the installer ask it whether a song, a setup or a model download is under way (`cli/busy.ts`). Without an answer within 6 seconds they ask once more. A copy of the build on the disk that still says nothing is left running, as busy. An older one may not know the question, and is restarted.
+- **A setup is under way while its process is there.** The installer writes the process into `setup-progress.json` in the data folder. A note without one is from an older installer: for up to 2 hours the message says to run the installer again.
+- **The question whether there is a newer version ends** after 2 minutes without an answer, and after 5 more when what is new does not arrive. The download step of an update ends after 30 minutes. The limits were chosen, not measured.
 
-What was run, and what is only read from the code. The runs were on one Mac on 2026-12-27, in demo mode, in a separate home folder, with a git repository in a folder as the origin:
+What the app adds (`lib/update/`, `components/settings/updates.tsx`):
+
+- **It can't be started** when the app was not opened by `wavesmith start`, because nothing would open it again. What else an update waits for is decided by the command; the page only shows it beside the button beforehand.
+- **The command writes its note first,** right after it took its lock, and waits until 5 seconds have passed before it stops the app. So open pages, also on a phone, learn that an update is under way before nobody answers.
+- **The app is gone for a while.** The browser remembers that it waits for an update, also after a reload and in other tabs of the same browser. After 20 minutes without an answer the page says to choose Start in the menu bar app, or `wavesmith start` behind Details, and goes on asking.
+- **An outcome is shown once** in each tab that waited for it, else once in each browser, for a day. It goes when somebody closes it or when a newer answer arrives. After that it is under **Details**. A Settings page that was open is loaded again when another build answers than the one it came from, whoever updated it. When nothing was updated, what was typed there stays.
+- **The card has its own sentence for each name** (`lib/update/words.ts`), with the next step. What the command itself said, with any line to type, is behind a closed line that says so. A name that the card does not know gets a general sentence. When a step failed, the last lines that this update printed are in `update.json`, and shown there.
+- **In the menu bar app** a line to type is replaced by the item of its menu, where there is one (`cli/menu-words.ts`).
+- **The address of the origin** is never shown. The page names the site only when every part of the address is where it should be, else "the place this copy was installed from". What git prints is shown and logged without logins, and not at all for such an address, or for a short name from the settings of ssh. When a step of git fails then, one line says that its words were left out.
+- **The daily question** is off until it is turned on. It counts from the last question that was answered, also over a restart. One without an answer is tried again after 6 hours, so four times a day at most, and nothing is said about it. In demo mode it is only asked when the origin is on this computer.
+- **The version** is not told to a paired phone, and the three `/api/update` routes refuse it.
+
+What was run, and what is only read from the code. The runs were on one Mac on 2026-12-27 where no other day is named, in demo mode, in a separate home folder, with a git repository in a folder as the origin:
 
 | Case | Basis |
 |------|-------|
@@ -56,7 +80,21 @@ What was run, and what is only read from the code. The runs were on one Mac on 2
 | An update that is cut short, and a disk that is full | Run with a small stand-in for the app. The error of the full disk was put in by hand |
 | The time zone changed since an older version started | Tests with stand-ins |
 | The program that started the update is ended | Run, with a stand-in for the app |
+| **Update and restart** in the app, with a newer version and with one that can't be built | Run on 2026-12-28 in a browser without a window, in demo mode, with an external disk and no changed package. How long it took is below |
+| The daily question off for ten minutes, then on, then a restart | Run on 2026-12-28 with an origin that writes down who asks. It was asked nothing in the ten minutes, once when the switch was turned on (git makes two requests for that with a plain web server), and not again in the two minutes after the restart |
+| **Check for Updates…** in the menu bar | It was built, not opened. The rest is only read from the code |
+| The app is updated while a real song could be made, with the real engine | Not run |
 | The real music engine is running during an update | Only read from the code |
+
+**How long an update takes.** Measured on 2026-12-28 on one Mac, in demo mode, with Wavesmith on an external disk and no package changed:
+
+| What | From start to end | Without an answer |
+|---|---|---|
+| Five updates that worked, with no other work of the tests on the disk | 23 to 48 seconds | 20 and 21 seconds, measured in two |
+| Two that went back, because the new version could not be built | 11 and 19 seconds | 10 and 13 seconds |
+| Three updates that worked, disk probably busy with other work | about 4, 5 and 10 minutes | not measured |
+
+The newer of these versions wait until 5 seconds after the start before they stop Wavesmith; that is in the times. An update with changed packages was not timed. A whole installation, with every package, took 15.5 minutes on that disk while something else was copied for part of the time.
 
 ## Run the checks
 

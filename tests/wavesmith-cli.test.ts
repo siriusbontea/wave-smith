@@ -411,7 +411,7 @@ describe("the installer line", () => {
     cut.spawnSupervisor = (extra) => skipped.push(extra.WAVESMITH_SKIP_ENGINE ?? "");
     expect(await run(["start"], cut)).toBe(0);
     expect(skipped).toEqual(["1"]);
-    expect(cut.out).toContain(`FAIL  Engine program\n      The music engine is not in Wavesmith's folder, or not completely.\n      Fix: wavesmith stop, then: ${line}\n`);
+    expect(cut.out).toContain(`FAIL  Engine program\n      The music engine is not in Wavesmith's folder, or not completely.\n      Fix: ${line}\n`);
     const elsewhere = fakeIo({ exists: (file) => file === "/Users/ada/engine-wavesmith/.venv/bin/acestep-api" });
     elsewhere.written["/Users/ada/Wavesmith/.env"] = "ENGINE_DIR=/Users/ada/engine-wavesmith\n";
     expect(await run(["doctor"], elsewhere)).toBe(0);
@@ -445,7 +445,7 @@ describe("the installer line", () => {
   it("start names it when the engine is missing", async () => {
     const io = fakeIo({ exists: () => false });
     expect(await run(["start"], io)).toBe(0);
-    expect(io.err).toContain(`Fix: wavesmith stop, then: ${line}\n`);
+    expect(io.err).toContain(`Fix: ${line}\n`);
     expect(setupCommand("/Users/ada/Wavesmith", "/Users/ada")).toBe(line);
   });
 });
@@ -495,7 +495,7 @@ describe("a port that is taken", () => {
   it("another program: does not send the person to wavesmith stop", async () => {
     const io = fakeIo({ listenAddresses: () => ["127.0.0.1"] });
     expect(await run(["start"], io)).toBe(1);
-    expect(io.err).toContain("by a program that wavesmith start did not open");
+    expect(io.err).toContain("by a program that Wavesmith did not open");
     expect(io.err).not.toContain("wavesmith stop");
   });
 
@@ -643,7 +643,8 @@ describe("process identity", () => {
         expect(await run([command], io), command).toBe(command === "status" ? 0 : 1);
         expect(io.out + io.err, command).toMatch(/may still be running/);
         expect(io.out + io.err, command).toMatch(/process 9 /);
-        expect(io.out + io.err, command).toMatch(/Fix: change the time zone back.*wavesmith stop\nIf you can't, restart/);
+        expect(io.out + io.err, command).toMatch(/Fix: change the time zone back.*wavesmith stop\nIf you can't, and you know that it is Wavesmith, end it: kill 9\n/);
+        expect(io.out + io.err, command).not.toMatch(/restart (this|the) computer/);
         expect(signaled, command).toEqual([]);
         expect(io.removed, command).toEqual([]);
         expect(io.execs, command).toEqual([]);
@@ -1015,9 +1016,15 @@ describe("start lock and update", () => {
 describe("a copy that is already running", () => {
   const app = (build: string | null, setupCommand: string | null = "cd ~/Wavesmith && ./scripts/install.sh") => ({ build, setupCommand });
   /** A copy on record, that answers with this build. The disk has "build-1". */
-  function running(build: string | null) {
+  function running(build: string | null, more: Partial<CliIo> = {}) {
     let alive = true;
-    const io = fakeIo({ listenAddresses: () => (alive ? ["127.0.0.1"] : []), runningApp: async () => app(build) });
+    const io = fakeIo({
+      listenAddresses: () => (alive ? ["127.0.0.1"] : []),
+      runningApp: async () => app(build),
+      songInProgress: async () => false,
+      downloadInProgress: async () => false,
+      ...more,
+    });
     io.written[`${io.stateDir}/wavesmith.pid`] = serializePid({
       supervisorPid: 7, enginePid: null, appPid: null, port: 3000, startedAt: "sup", engineStartedAt: null, appStartedAt: null,
     });
@@ -1178,7 +1185,7 @@ describe("a copy that is already running", () => {
       const { io, signaled } = lostAlive();
       expect(await run([command], io), command).toBe(0);
       expect(io.out, command).toContain(text);
-      expect(io.out + io.err, command).not.toMatch(/kill|restart this computer|record/);
+      expect(io.out + io.err, command).not.toMatch(/kill|restart (this|the) computer|record/);
       expect([signaled.length, io.spawned], command).toEqual([command === "status" ? 0 : 1, ["status", "uninstall"].includes(command) ? 0 : 1]);
     }
     const same = lostAlive({ build: "build-1" });
@@ -1195,7 +1202,8 @@ describe("a copy that is already running", () => {
       const { io, signaled } = lostAlive({ more: { loopbackListeners: () => [listener({ opener: undefined })] } });
       expect(await run([command], io), command).toBe(1);
       expect(io.err, command).toContain("normal for a copy that was started another way, for example with pnpm dev");
-      expect(io.err, command).toContain("kill 812\nOr restart this computer.");
+      expect(io.err, command).toContain("If not, end it with: kill 812\n");
+      expect(io.err, command).not.toMatch(/restart (this|the) computer/);
       expect([signaled, io.execs, io.spawned, io.out], command).toEqual([[], [], 0, ""]);
     }
   });
@@ -1205,7 +1213,8 @@ describe("a copy that is already running", () => {
       const { io, signaled } = lostAlive({ more: { loopbackListeners: () => null } });
       expect(await run([command], io), command).toBe(1);
       expect(io.err, command).toContain("the record of it is gone");
-      expect(io.err, command).toContain("If not, restart this computer.");
+      expect(io.err, command).toContain("If not, close the program that uses port 3000.");
+      expect(io.err, command).not.toMatch(/restart (this|the) computer/);
       expect([signaled, io.execs, io.spawned, io.out], command).toEqual([[], [], 0, ""]);
     }
     const io = lost({ loopbackListeners: () => null });
@@ -1221,9 +1230,12 @@ describe("a copy that is already running", () => {
       return JSON.parse(io.out);
     };
     expect(await state(fakeIo())).toEqual({ state: "stopped", port: 3000 });
-    expect(await state(running("build-1"))).toEqual({ state: "running", port: 3000 });
-    expect(await state(running(null))).toEqual({ state: "older", port: 3000 });
-    expect(await state(lostAlive().io)).toEqual({ state: "older", port: 3000 });
+    expect(await state(running("build-1"))).toEqual({ state: "running", port: 3000, busy: null });
+    expect(await state(running(null))).toEqual({ state: "older", port: 3000, busy: null });
+    expect(await state(lostAlive().io)).toEqual({ state: "older", port: 3000, busy: null });
+    // And what it has to wait for before it stops that copy.
+    expect(await state(running("build-1", { downloadInProgress: async () => true }))).toMatchObject({ busy: "download" });
+    expect(await state(running(null, { songInProgress: async () => true }))).toMatchObject({ busy: "song" });
     expect(await state(lost({ loopbackListeners: () => null }))).toEqual({ state: "unsure", port: 3000 });
     expect(await state(lost({ loopbackListeners: () => [listener({ ours: false, elsewhere: true })] }))).toEqual({ state: "stopped", port: 3000 });
     expect(await state(fakeIo({ updateRunning: () => true }))).toEqual({ state: "updating", port: 3000 });
@@ -1246,7 +1258,7 @@ describe("a copy that is already running", () => {
         const io = lost({ loopbackListeners: () => listeners });
         await run([command], io);
         expect(io.out + io.err, command).not.toMatch(/kill|812/);
-        expect(io.out + io.err, command).toContain("restart this computer.");
+        expect(io.out + io.err, command).toContain("close the program that uses port 3000.");
       }
     }
     // Two on the port: only the proven one is named.
@@ -1347,7 +1359,7 @@ describe("a copy that is already running", () => {
     ];
     for (const [state, line, io] of cases) {
       await run(["status", "--json"], io);
-      expect(JSON.parse(io.out)).toEqual({ state, port: 3000 });
+      expect(JSON.parse(io.out)).toEqual({ state, port: 3000, ...(["running", "older"].includes(state) ? { busy: null } : {}) });
       io.out = "";
       await run(["status"], io);
       expect(io.out.split("\n")[0]).toBe(line);
@@ -1561,7 +1573,7 @@ setTimeout(() => process.exit(), 120000);`;
   it("doctor calls a copy that was started without the command a note", async () => {
     const io = lost({ loopbackListeners: () => [listener({ opener: undefined })] });
     expect(await run(["doctor"], io)).toBe(0);
-    expect(io.out).toContain("NOTE  Running copy\n      A Wavesmith is running on port 3000, and this command has no record of it");
+    expect(io.out).toContain("NOTE  Running copy\n      A Wavesmith is running on port 3000, and there is no record of it");
     expect(io.out).toContain("normal for a copy that was started another way, for example with pnpm dev");
     expect(io.out).toContain("press Control-C there");
     expect(io.out).not.toContain("older version");
@@ -1573,6 +1585,14 @@ setTimeout(() => process.exit(), 120000);`;
     for (const command of ["start", "stop", "open"]) expect(swift).toContain(`{ runOrExplain(["${command}"]) }`);
     expect(swift).not.toMatch(/_ = run\(/);
     expect(swift.match(/output\(of: path/g)).toHaveLength(1);
+    // The update is a command like the others. Its button says so, and its outcome is shown.
+    expect(swift).toContain('run(["update", "--check", "--json"])');
+    expect(swift).toContain('run(["update", "--no-open", "--json"])');
+    expect(swift).toContain('yes: "Update", no: "Later"');
+    // What it shows of an update is what the command says for this menu, and not the lines for Terminal.
+    expect(swift).toContain('let menu: String');
+    expect(swift).not.toContain("let message");
+    expect(swift).toContain('["WAVESMITH_FROM_MENU": "1"]');
     expect(swift).toMatch(/DispatchQueue\.global\([^)]*\)\.async \{\s*let result = Self\.output\(of: path, args\)/);
   });
 
@@ -1917,6 +1937,8 @@ describe("one rule for the app and the command", () => {
 
   const minute = 60_000;
   const file = (body: object) => JSON.stringify({ phase: "weights", percent: 40, message: "Downloading", ...body });
+  /** A process that is there: this one. */
+  const own = { pid: process.pid, startedAt: readProcessIdentity(process.pid)!.startedAt };
   /** Text of the file (null: there is none), how long ago it was written, how long the computer is on, and the answer. */
   const setups: [string, string | null, number, number, boolean][] = [
     ["no file", null, 0, 9999, false],
@@ -1926,6 +1948,9 @@ describe("one rule for the app and the command", () => {
     ["running, written longer ago than the limit", file({ running: true }), STALE_AFTER_MS + minute, 999_999, false],
     ["running, written far ahead of the clock", file({ running: true }), -(STALE_AFTER_MS + minute), 999_999, false],
     ["running, written before the computer started", file({ running: true }), 10 * minute, 120, false],
+    ["running, and its process is there, however long ago it was written", file({ running: true, process: own }), STALE_AFTER_MS + minute, 999_999, true],
+    ["running, and its process is gone", file({ running: true, process: { ...own, pid: 999_999_999 } }), minute, 9999, false],
+    ["running, and its number belongs to another process", file({ running: true, process: { ...own, startedAt: "before" } }), minute, 9999, false],
     ["finished", file({ running: false, phase: "done" }), minute, 9999, false],
     ["failed", file({ running: false, phase: "failed" }), minute, 9999, false],
     ["running is a word", file({ running: "true" }), minute, 9999, false],
@@ -1944,6 +1969,7 @@ describe("one rule for the app and the command", () => {
     // The command says it when the setup page is still open.
     const io = fakeIo({ env: { PORT: "3000", DATA_DIR: folder }, listenAddresses: () => ["127.0.0.1"], setupPage: () => "open" });
     io.readText = (name) => (fs.existsSync(name) ? fs.readFileSync(name, "utf8") : null);
+    io.processIdentity = readProcessIdentity;
     io.modifiedAt = (name) => fs.statSync(name, { throwIfNoEntry: false })?.mtimeMs ?? null;
     expect(await run(["start"], io)).toBe(1);
     expect(io.err.includes("Wavesmith is being set up")).toBe(running);
@@ -2147,7 +2173,7 @@ describe("a song library built for another Node", () => {
     expect(await run(["start"], io)).toBe(1);
     expect(io.spawned).toBe(0);
     expect(io.out).not.toContain("ready");
-    expect(io.err).toContain("Fix: wavesmith stop, then: cd ~/Wavesmith && ./scripts/install.sh\n");
+    expect(io.err).toContain("Fix: cd ~/Wavesmith && ./scripts/install.sh\n");
     expect(await run(["doctor"], io)).toBe(1);
     expect(io.out).toContain("FAIL  Song library");
   });
@@ -2164,7 +2190,7 @@ describe("a song library built for another Node", () => {
     expect(io.execs.filter((step) => step.includes("rebuild"))).toEqual([["pnpm", "rebuild", "better-sqlite3"]]);
     const broken = fakeIo({ libraryLoads: () => false });
     expect(await run(["update"], broken)).toBe(1);
-    expect(broken.err).toContain("Fix: wavesmith stop, then: ");
+    expect(broken.err).toContain("Fix: ");
     expect(broken.execs.at(-1)).toEqual(["pnpm", "rebuild", "better-sqlite3"]);
   });
 });
@@ -2641,10 +2667,14 @@ console.log(io.exec("launchctl", ["bootout", "gui/0", "/nothing"]).code, io.exec
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     try {
-      expect(await realIo().waitUntilAnswering(port, 10_000)).toBe(true);
+      expect(await realIo().waitUntilAnswering(port, 10_000, process.pid)).toBe(true);
       expect(asked).toBe(3);
       asked = -1000;
-      expect(await realIo().waitUntilAnswering(port, 600)).toBe(false);
+      expect(await realIo().waitUntilAnswering(port, 600, process.pid)).toBe(false);
+      // Nothing is waited for once the process is gone. No process has this number.
+      const began = Date.now();
+      expect(await realIo().waitUntilAnswering(port, 10_000, 2 ** 30)).toBe(false);
+      expect(Date.now() - began).toBeLessThan(5000);
     } finally {
       if (previous === undefined) delete process.env.WAVESMITH_STATE_DIR;
       else process.env.WAVESMITH_STATE_DIR = previous;
