@@ -147,13 +147,31 @@ if [[ "${1:-}" == "--in-container" ]]; then
   if person "wavesmith login on"; then die "login on was accepted"; fi
   has "only available on macOS" "login"
 
-  say "The installer does not touch a running Wavesmith"
+  say "The installer stops a running Wavesmith itself, and starts it again at the end"
   # The line the app shows, read from the Guide as the computer itself sees it.
   line="$(sed -e 's/<!-- -->//g' /tmp/guide.html | grep -oE 'data-testid="guide-setup-command"><code>[^<]+' | head -1 | sed -e 's/.*<code>//' -e 's/&amp;/\&/g' -e "s/&#x27;/'/g")"
   printf '   %s\n' "$line"
   [[ "$line" == "cd ~/Wavesmith && ./scripts/install.sh" ]] || die "the line in the Guide is not the expected one"
-  if person "$line"; then die "it ran while Wavesmith was running"; fi
-  has "Wavesmith is running. Type wavesmith stop" "a running Wavesmith"
+  person "$line" || die "the installer over a running Wavesmith"
+  has "==> Stopping Wavesmith" "a running Wavesmith"
+  has "Wavesmith is installed, and it is running again." "a running Wavesmith"
+  [[ "$(songs)" == "$made" ]] || die "the song is gone after the installer ran over a running Wavesmith"
+
+  say "wavesmith update: nothing newer, then a newer version, with Wavesmith running"
+  person "wavesmith update --check" || die "update --check"
+  has "Wavesmith is up to date." "update --check"
+  person "wavesmith update" || die "update with nothing newer"
+  has "Wavesmith is up to date." "update with nothing newer"
+  lacks 'Stopping|pnpm' "update with nothing newer"
+  person "cd /srv/wave-smith && echo next >next-version.txt && git add -A && git -c user.name=test -c user.email=test@example.invalid commit -qm next" || die "a newer version"
+  person "wavesmith update --check" || die "update --check with a newer version"
+  has "A newer version is available, from " "update --check with a newer version"
+  person "wavesmith update --no-open" || die "update"
+  has "Wavesmith is updated, and it is running again." "update"
+  lacks 'menu bar' "update"
+  [[ -e "$HOME_DIR/Wavesmith/next-version.txt" && ! -e "$HOME_DIR/Wavesmith/.next-before-update" ]] || die "the update did not arrive, or left the old build"
+  [[ "$(songs)" == "$made" ]] || die "the song is gone after the update"
+  grep -q '"status":"updated"' "$HOME_DIR/.local/state/wavesmith/update.json" || die "the update left no record"
 
   say "A record that a corrected clock no longer proves is kept, and nothing is stopped"
   record="$HOME_DIR/.local/state/wavesmith/wavesmith.pid"
@@ -165,6 +183,7 @@ if [[ "${1:-}" == "--in-container" ]]; then
   has "end it: kill " "a corrected clock"
   [[ -e "$record" ]] && listening 3000 || die "the record or the app is gone after a corrected clock"
   if person "$line"; then die "the installer ran under a copy that may be running"; fi
+  has "It is not certain whether this Wavesmith is running" "a corrected clock"
   cp -p /tmp/record "$record"
 
   say "stop leaves nothing"

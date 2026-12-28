@@ -18,37 +18,45 @@ The Homebrew installer inside `scripts/install.sh` has a pin of its own. The not
 
 ## Update a Mac that has Wavesmith already
 
-Part of this was run and part is from reading. The table at the end of this section says which.
+Type `wavesmith update`. It stops Wavesmith, gets the newest version, builds the page and the menu bar app again, and starts Wavesmith again if it was running. The songs and `.env` stay. When nothing is newer, it says so and stops nothing. While a song is being made, it changes nothing and says how to go on.
 
-Before this version, the command did not recognise its own running copy on a Mac. `wavesmith update` then updates underneath it, and the open page asks for files that are gone. The songs stay. So, in this order:
+**The first update from a version before this one** needs one command more: `wavesmith start`, or `wavesmith open`. The old command does not see its own running copy on a Mac, so it updates underneath it. The new `start` sees that and restarts Wavesmith. The old command does not build the menu bar app either. The next newer version does, and so does the installer.
 
-1. Restart the Mac. That ends a copy that the old command can't stop. If **Launch at Login** is on, turn it off in the menu bar first.
-2. `wavesmith update`
-3. `wavesmith start`
-4. If you turned **Launch at Login** off in step 1, turn it on again in the menu bar.
-
-`wavesmith update` does not build the menu bar app again. The installer does: type `wavesmith stop`, then `cd ~/Wavesmith && ./scripts/install.sh`. After that, choose **Quit** in the menu bar and open Wavesmith.app again. Until then the menu bar app is the old one, which does nothing visible when `wavesmith start` or `wavesmith open` refuses.
-
-**If the command answers `bad option: --experimental-strip-types`**, it found an old Node and can't update itself. Then, instead of step 2:
+**If the old command answers `bad option: --experimental-strip-types`**, it found an old Node and can't run. Then:
 
 ```bash
-cd ~/Wavesmith
-git pull --ff-only
-./scripts/install.sh
+cd ~/Wavesmith && git pull --ff-only && ./scripts/install.sh
 ```
 
-**If it was updated while it was running**, `wavesmith start` says that the running Wavesmith is older. Type `wavesmith stop`, then `wavesmith start`. If the record of the running copy is gone too, the message names the process to end, but only when it is proven to be the Wavesmith of this folder. Otherwise it says to restart the computer.
+What the command does by itself:
 
-What was run, and what is only read from the code:
+- **The record of the running copy is gone, or can't prove it any more:** `stop`, `start`, `open` and `update` find the copy by its process. They end it only when it is proven to be the app of this folder and the `wavesmith start` of this folder, proven too, is above it. A copy started by hand, one from another folder and one that is not proven are left alone, and the message says what to do.
+- **A step fails:** the commit, the build and the packages from before are put back, and Wavesmith is started again if it was running. The library stays as it is, so a migration must only add. A changed file that git tracks is never written over, and neither is a new one, unless `.gitignore` names it: a version that brings a file of such a name replaces it.
+- **The computer goes off during an update:** the build from before is still there, with the commit it belongs to. `wavesmith update` finishes the update, or goes back. `wavesmith start` builds what is missing, and names `wavesmith update` when that fails. When packages are missing too, `start`, `status`, `open` and `doctor` say so and give the installer line.
+- **The files are newer than the build,** as after a first update that failed half-way, a failed installer or a `git pull` by hand: `wavesmith update` finishes the job, with packages, library and build, and `--check` does not say "up to date". `wavesmith start` builds first. Each build has a note of its commit. For one without a note, made by the older command or with `pnpm build`, the time of the build is compared with git's own list of when each version came into the folder. When neither proves anything, `update` builds once more, and `start` does not. Files that you changed without a commit are not looked at.
+- **To build again on purpose,** run the installer. `wavesmith update` does nothing when nothing is newer and the build is proven to fit.
+- **Control-C** ends an update as long as nothing was stopped or changed. After that it ends the step that is running, and the update goes back.
+- **The origin can't be asked, or this copy can't be updated:** nothing is stopped or changed, and the message says why. `wavesmith update --check` only asks.
+- **How it went** is in `wavesmith logs`, and in `update.json` in the state folder. For programs: `wavesmith update --check --json` and `wavesmith status --json`. `wavesmith update --background` returns at once and goes on by itself.
+
+What was run, and what is only read from the code. The runs were on one Mac on 2026-12-27, in demo mode, in a separate home folder, with a git repository in a folder as the origin:
 
 | Case | Basis |
 |------|-------|
-| The old `update` under a running copy. Then the new `start`, which refuses, `stop`, and `start` | Run on one Mac on 2026-12-24, in demo mode, in a separate home folder. The old command was called with Homebrew's Node |
-| The record gone: the message, the `kill` it names, and `start` | Run in the same way, but with a running copy of the new version, and with the record deleted by hand. Not run with an old copy |
-| The record gone, with another program on the same port at `::1` | Run on one Mac on 2026-12-25 on port 3191, with a copy of the new version. Only Wavesmith was named, and the `kill` it named ended it |
-| Restarting the Mac first, and **Launch at Login** off and on again | Read, not run |
-| The menu bar app of the new version | Built, not opened. What its menu shows is from reading |
-| `git pull --ff-only`, then `./scripts/install.sh` | Read, not run |
+| The old `update` under a running copy of commit `6c7ce6e`, then `start` alone, and in a second run `open` alone | Run. The old command was called with Homebrew's Node, because the Node it finds first on that Mac is too old. The old installer has no demo mode, so its steps were typed one by one |
+| `stop`, `start`, `open` or `update` with the record deleted | `update` was run, with a small server of another program on the same port at `::1`, which was left alone, and so was `stop`. `start` and `open` are covered by tests with stand-ins |
+| A version that can't be built, with a copy running | Run. The commit and the build were the ones from before, and the page answered |
+| A download, packages or a library step that fails | Tests with stand-ins |
+| A first update from the old version that fails half-way (its packages step, without a connection), then `update` | Run on 2026-12-28 with the old command and a small stand-in for the app. The same after an installer that failed there. A library or build step that fails is only read from the code |
+| `start` on files that are newer than the build, and with a version that can't be built | The first was run with the real app on 2026-12-28. Both were run with the stand-in, and then `update` went back |
+| The menu bar app is built again | Run. Building it alone took 0.6 to 0.9 seconds, six times. It was not opened |
+| The menu bar app is closed and opened again when it runs | Tests with stand-ins. Not run |
+| The installer over a running copy | Run, in demo mode |
+| `start`, `update` or the installer while a song is being made | Run, with songs of the demo engine |
+| An update that is cut short, and a disk that is full | Run with a small stand-in for the app. The error of the full disk was put in by hand |
+| The time zone changed since an older version started | Tests with stand-ins |
+| The program that started the update is ended | Run, with a stand-in for the app |
+| The real music engine is running during an update | Only read from the code |
 
 ## Run the checks
 

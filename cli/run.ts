@@ -1,7 +1,8 @@
 /**
  * cli/run.ts — wavesmith commands.
- * Start refuses a second copy. Update and uninstall leave songs in place
- * unless uninstall is told to delete them.
+ * Start refuses a second copy, and restarts one that is older than the build on the
+ * disk. Update (cli/update.ts) and uninstall leave songs in place unless uninstall is
+ * told to delete them.
  */
 
 import fs from "node:fs";
@@ -9,16 +10,17 @@ import { parseArgs, type Flags } from "./args.ts";
 import { doctorChecks, doctorFailed, formatDoctor, type DoctorInput } from "./doctor.ts";
 import { engineIsInstalled } from "./engine-installed.ts";
 import { folderProblem, loadEnv, readEnvFiles } from "./envfile.ts";
-import { inspectGrokBuild } from "./grok-build.ts";
-import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, isOurProcess, isUnprovenLinuxStart, isUnprovenLocalStart } from "./identity.ts";
+import { builtFrom, noteBuild, packagesFit } from "./built-from.ts";
+import { APP_MARKER, ENGINE_MARKER, SUPERVISOR_MARKER, commandHasMarker, isAppServer, isOurProcess, isUnprovenLinuxStart, isUnprovenLocalStart } from "./identity.ts";
 import type { CliIo } from "./io.ts";
 import { renderLaunchAgent } from "./launchd.ts";
 import { decideStart, parsePid, portFrom, serializePid, type PidRecord } from "./pid.ts";
-import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath, updateCommands } from "./plans.ts";
-import { isOutdated, lostText, outdatedText, type LostCopy } from "./running-copy.ts";
+import { lastLines, planUninstall, resolveConfiguredDir, stripWavesmithPath } from "./plans.ts";
+import { isOutdated, lostText, outdatedText, restartLater, type LostCopy, type PortListener, type Seen } from "./running-copy.ts";
 import { setupCommand } from "./setup-command.ts";
 import { setupIsRunning } from "./setup-running.ts";
 import { cacheFolders, sizeText, uninstallReport } from "./uninstall-report.ts";
+import { checkForUpdate, update, type UpdateParts } from "./update.ts";
 import { checkoutBlocksUninstall, classifyDelete, deleteClassifyEnv, resolveForDelete } from "./uninstall-guard.ts";
 
 export async function run(argv: readonly string[], io: CliIo): Promise<number> {
@@ -27,17 +29,23 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
     io.stdout(parsed.message.endsWith("\n") ? parsed.message : `${parsed.message}\n`);
     return parsed.exitCode;
   }
+  // stop, update, logs and uninstall need no package to run, and neither does the answer for programs.
+  if ((["start", "open", "status", "doctor"] as string[]).includes(parsed.command) && !parsed.flags.json && !io.packagesPresent()) {
+    if (parsed.command === "status" && io.updateRunning()) return status(io, false);
+    if (!isBeingUpdated(io)) io.stderr(`Parts of Wavesmith are missing, because its last update or install has not finished. Your songs are safe.\nFix: run the installer again: ${setupCommand(io.root, io.home)}\n`);
+    return 1;
+  }
   switch (parsed.command) {
     case "start":
       return start(io, parsed.flags);
     case "stop":
       return stop(io);
     case "status":
-      return status(io);
+      return status(io, parsed.flags.json);
     case "open":
-      return open(io);
+      return open(io, parsed.flags);
     case "update":
-      return update(io);
+      return parsed.flags.check ? checkForUpdate(io, parsed.flags) : update(io, parsed.flags, updateParts(parsed.flags));
     case "doctor":
       return doctor(io, parsed.flags);
     case "logs":
@@ -51,6 +59,13 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
     default:
       return 1;
   }
+}
+
+/** Said here when it is so. Then nothing else can be started. */
+function isBeingUpdated(io: CliIo): boolean {
+  if (!io.updateRunning()) return false;
+  io.stderr("Wavesmith is being updated right now, and starts again by itself if it was running.\nTo see how far it is: wavesmith logs -f\n");
+  return true;
 }
 
 function pidPath(io: CliIo): string {
@@ -164,9 +179,22 @@ function unprovenMessage({ pids, zone }: Unproven): string {
   );
 }
 
+/**
+ * The processes that the record can't prove and that nothing else proves either. When the process on the
+ * port is this folder's app below a proven `wavesmith start`, that proof counts for these two and for what
+ * they started, as for a copy without a record. A process beside them stays unproven, and then all do.
+ */
+async function unprovenLeft(io: CliIo, record: PidRecord | null): Promise<Unproven> {
+  const unproven = unprovenPids(io, record);
+  if (unproven.pids.length === 0) return unproven;
+  const lost = await lostCopy(io, record);
+  const proven = (lost?.opened ?? []).flatMap(({ pid, opener }) => [pid, ...(opener ? [opener.pid, ...opener.children.map((child) => child.pid)] : [])]);
+  return unproven.pids.every((pid) => proven.includes(pid)) ? { pids: [], zone: false } : unproven;
+}
+
 /** True when the command has to end here, because an older copy may still be running. */
-function blockedByUnproven(io: CliIo): boolean {
-  const unproven = unprovenPids(io, parsePid(io.readText(pidPath(io))));
+async function blockedByUnproven(io: CliIo): Promise<boolean> {
+  const unproven = await unprovenLeft(io, parsePid(io.readText(pidPath(io))));
   if (unproven.pids.length === 0) return false;
   io.stderr(unprovenMessage(unproven));
   return true;
@@ -195,11 +223,8 @@ function installerLine(io: CliIo): string {
   return `wavesmith stop, then: ${setupCommand(io.root, io.home)}`;
 }
 
-/** Something of Wavesmith is left that wavesmith stop can end. Null when nothing is. */
-function leftToStop(io: CliIo, record: PidRecord | null, port: number): string | null {
-  if (ownedProcesses(io, record).length > 0) {
-    return "Part of an earlier Wavesmith is still running.\nFix: wavesmith stop, then: wavesmith start\n";
-  }
+/** The page of a setup is open where Wavesmith would be. Null when it is not. */
+function setupPageLeft(io: CliIo, port: number): string | null {
   if (io.listenAddresses(port).length === 0) return null;
   const page = io.setupPage();
   if (page === "none") return null;
@@ -234,7 +259,10 @@ function isOwnSetupLine(io: CliIo, line: string): boolean {
   return [io.root, io.realPath(io.root)].some((root) => homes.some((home) => line === setupCommand(root, home)));
 }
 
-/** A Wavesmith on the port that nothing on record leads to, or a program there that does not answer. */
+/**
+ * A Wavesmith on the port that nothing on record leads to, or a program there that does not answer.
+ * What `wavesmith start` opened is in `opened`, and is as good as one on record.
+ */
 async function lostCopy(io: CliIo, record: PidRecord | null): Promise<LostCopy | null> {
   if (ownedProcesses(io, record).length > 0) return null;
   const port = record?.port ?? portFrom(io.env);
@@ -244,111 +272,172 @@ async function lostCopy(io: CliIo, record: PidRecord | null): Promise<LostCopy |
   const ours = listeners?.filter((listener) => listener.ours) ?? [];
   if (ours.length > 0) {
     // The process proves it, so there is no answer to wait for.
-    const byHand = !ours.some((listener) => listener.byCommand);
-    return { port, pids: ours.map((listener) => listener.pid), elsewhere: false, byHand, silent: false };
+    const opened = ours.filter((listener) => listener.opener);
+    return { port, pids: ours.map((listener) => listener.pid), opened, elsewhere: false, byHand: opened.length === 0, silent: false };
   }
   const app = await io.runningApp(port);
   const other = listeners?.every((listener) => listener.elsewhere) ?? false;
   if (app === "silent") {
     // Wavesmith listens on 127.0.0.1 only.
-    return addresses.includes("127.0.0.1") ? { port, pids: [], elsewhere: other, byHand: false, silent: true } : null;
+    return addresses.includes("127.0.0.1") ? { port, pids: [], opened: [], elsewhere: other, byHand: false, silent: true } : null;
   }
   if (!app) return null;
   const elsewhere = other || (app.setupCommand !== null && !isOwnSetupLine(io, app.setupCommand));
-  return { port, pids: [], elsewhere, byHand: false, silent: false };
+  return { port, pids: [], opened: [], elsewhere, byHand: false, silent: false };
 }
 
 const asMessage = ({ detail, fix }: { detail: string; fix: string }, then = "") => `${detail}\nFix: ${fix}\n${then}`;
 
-async function start(io: CliIo, flags: Flags): Promise<number> {
+interface StartOptions {
+  /** Where the copy that was ended ran. Else PORT, or 3000. */
+  port?: number;
+  /** The word that was typed. */
+  command?: "start" | "open";
+  /** An older copy was ended by this start already. */
+  restarted?: boolean;
+  /** This is a step of an update. */
+  inUpdate?: boolean;
+}
+
+async function start(io: CliIo, flags: Flags, options: StartOptions = {}): Promise<number> {
+  const updating = () => !options.inUpdate && isBeingUpdated(io);
+  if (updating()) return 1;
   if (!io.acquireStartLock()) {
     io.stderr("Wavesmith is already starting.\nFix: wait a moment, then run wavesmith status\n");
     return 1;
   }
   try {
-    if (blockedByUnproven(io)) return 1;
-    const port = portFrom(io.env);
-    const record = parsePid(io.readText(pidPath(io)));
-    const ours = supervisorMatches(io, record);
-    if (!ours) {
-      // Before the pid file goes: wavesmith stop needs it to find what is left.
-      const left = leftToStop(io, record, port);
-      if (left !== null) {
-        io.stderr(left);
-        return 1;
-      }
-    }
-    if (record && !ours) io.remove(pidPath(io));
-    const decision = decideStart({
-      record: ours ? record : null,
-      supervisorAlive: ours,
-      listeners: io.listenAddresses(port),
-      port,
-    });
-    if (decision.action === "already") {
-      if (await runsOldBuild(io, decision.port)) {
-        io.stderr(asMessage(outdatedText(decision.port)));
-        return 1;
-      }
-      io.stdout(`Wavesmith is already running at ${appUrl(decision.port)}\n`);
-      if (!flags.noOpen) io.openUrl(appUrl(decision.port));
-      return 0;
-    }
-    if (decision.action === "refuse") {
-      const lost = await lostCopy(io, { ...NO_RECORD, port });
-      if (lost) {
-        io.stderr(asMessage(lostText(lost), lost.silent ? "" : "Then run: wavesmith start\n"));
-        return 1;
-      }
-      io.stderr(`${decision.message}\nFix: ${decision.fix}\n`);
-      return 1;
-    }
-
-    if (blockedByFolder(io)) return 1;
-    if (!io.libraryLoads()) {
-      io.stderr(libraryProblem(io));
-      return 1;
-    }
-    const mock = demoMode(io);
-    const engineReady = engineInstalled(io);
-    const setupIsRunning = setupRunning(io);
-    // Not a reason to refuse: a hosted engine can only be chosen inside the app.
-    if (!mock && !engineReady && !setupIsRunning && !io.hostedEngine()) {
-      io.stderr(
-        "The music engine is not installed yet, so songs can't be made on this computer.\n" +
-          `Fix: ${installerLine(io)}\nOr choose a hosted music engine in Settings.\n`,
-      );
-    }
-    if (!io.buildPresent() && io.env.WAVESMITH_SKIP_BUILD !== "1") {
-      io.stdout("Building Wavesmith. This takes a minute.\n");
-      const built = io.exec("pnpm", ["build"]);
-      if (built.code !== 0) {
-        io.stderr("The build failed.\nFix: run wavesmith doctor\n");
-        return built.code || 1;
-      }
-    }
-    if (flags.foreground) return await io.supervise({ noOpen: flags.noOpen });
-    const pid = io.spawnSupervisor({
-      PORT: String(port),
-      WAVESMITH_NO_OPEN: flags.noOpen ? "1" : "0",
-      WAVESMITH_SKIP_ENGINE: mock || !engineReady ? "1" : "0",
-      WAVESMITH_STATE_DIR: io.stateDir,
-      WAVESMITH_ROOT: io.root,
-    });
-    if (!pid) {
-      io.stderr("Couldn't start Wavesmith in the background.\nFix: run wavesmith doctor\n");
-      return 1;
-    }
-    const ready = await io.waitUntilAnswering(port, 120_000);
-    if (!ready) {
-      io.stderr("Wavesmith is still starting.\nFix: run wavesmith logs\n");
-      return 1;
-    }
-    io.stdout(`Wavesmith is ready at ${appUrl(port)}\n`);
-    return 0;
+    // Again: an update that begins now waits for this lock, so only one of the two goes on.
+    if (updating()) return 1;
+    return await startLocked(io, flags, options);
   } finally {
     io.releaseStartLock();
   }
+}
+
+/** Ends an older copy and starts the one on the disk, unless a song would be lost. */
+async function restart(io: CliIo, flags: Flags, options: StartOptions, port: number, why: string): Promise<number> {
+  const { command = "start" } = options;
+  if (await io.songInProgress(port)) {
+    io.stderr(restartLater(command));
+    return 1;
+  }
+  io.stdout(`${why} Restarting it.\n`);
+  if ((await stopCopy(io, { quiet: true })) !== 0) return 1;
+  return startLocked(io, flags, { ...options, port, restarted: true });
+}
+
+const UPDATED_UNDERNEATH = "Wavesmith was updated while it was running.";
+
+async function startLocked(io: CliIo, flags: Flags, options: StartOptions): Promise<number> {
+  if (await blockedByUnproven(io)) return 1;
+  const record = parsePid(io.readText(pidPath(io)));
+  // The record of a copy that only its process proves still knows the port.
+  const byProcess = unprovenPids(io, record).pids.length > 0;
+  const port = options.port ?? (byProcess && record ? record.port : portFrom(io.env));
+  const ours = supervisorMatches(io, record);
+  if (record && !ours) {
+    if (ownedProcesses(io, record).length > 0 && !options.restarted) {
+      return restart(io, flags, options, record.port, "Part of an earlier Wavesmith was still running.");
+    }
+    if (!byProcess) io.remove(pidPath(io));
+  }
+  if (!ours) {
+    const left = setupPageLeft(io, port);
+    if (left !== null) {
+      io.stderr(left);
+      return 1;
+    }
+  }
+  // A copy that was ended just now ran beside whatever has this port on another address, and can again.
+  const returns = options.restarted === true || options.inUpdate === true;
+  const decision = decideStart({
+    record: ours ? record : null,
+    supervisorAlive: ours,
+    listeners: io.listenAddresses(port).filter((address) => !returns || address === "127.0.0.1"),
+    port,
+  });
+  const already = async (at: number) => {
+    if (!options.restarted && (await runsOldBuild(io, at))) return restart(io, flags, options, at, UPDATED_UNDERNEATH);
+    io.stdout(`Wavesmith is already running at ${appUrl(at)}\n`);
+    if (!flags.noOpen) io.openUrl(appUrl(at));
+    return 0;
+  };
+  if (decision.action === "already") return already(decision.port);
+  if (decision.action === "refuse") {
+    const lost = await lostCopy(io, { ...NO_RECORD, port });
+    if (lost && lost.opened.length > 0) return already(port);
+    if (lost) {
+      io.stderr(asMessage(lostText(lost), lost.silent ? "" : "Then run: wavesmith start\n"));
+      return 1;
+    }
+    io.stderr(`${decision.message}\nFix: ${decision.fix}\n`);
+    return 1;
+  }
+
+  if (blockedByFolder(io)) return 1;
+  if (!io.libraryLoads()) {
+    io.stderr(libraryProblem(io));
+    return 1;
+  }
+  const mock = demoMode(io);
+  const engineReady = engineInstalled(io);
+  const setupIsRunning = setupRunning(io);
+  // Not a reason to refuse: a hosted engine can only be chosen inside the app.
+  if (!mock && !engineReady && !setupIsRunning && !io.hostedEngine()) {
+    io.stderr(
+      "The music engine is not installed yet, so songs can't be made on this computer.\n" +
+        `Fix: ${installerLine(io)}\nOr choose a hosted music engine in Settings.\n`,
+    );
+  }
+  if (io.env.WAVESMITH_SKIP_BUILD !== "1") {
+    const code = buildFirst(io, options.inUpdate === true);
+    if (code !== 0) return code;
+  }
+  if (flags.foreground) return await io.supervise({ noOpen: flags.noOpen });
+  const pid = io.spawnSupervisor({
+    PORT: String(port),
+    WAVESMITH_NO_OPEN: flags.noOpen ? "1" : "0",
+    WAVESMITH_SKIP_ENGINE: mock || !engineReady ? "1" : "0",
+    WAVESMITH_STATE_DIR: io.stateDir,
+    WAVESMITH_ROOT: io.root,
+  });
+  if (!pid) {
+    io.stderr("Couldn't start Wavesmith in the background.\nFix: run wavesmith doctor\n");
+    return 1;
+  }
+  const ready = await io.waitUntilAnswering(port, 120_000);
+  if (!ready) {
+    io.stderr("Wavesmith is still starting.\nFix: run wavesmith logs\n");
+    return 1;
+  }
+  io.stdout(`Wavesmith is ready at ${appUrl(port)}\n`);
+  return 0;
+}
+
+/** Builds when there is no build, or one that is proven to be older than the files. An update decides that itself. */
+function buildFirst(io: CliIo, inUpdate: boolean): number {
+  const made = builtFrom(io);
+  const older = made.status === "older" && !inUpdate;
+  if (made.status !== "none" && !older) return 0;
+  io.stdout(older ? "The files are newer than the build, so Wavesmith is built first. This takes a minute.\n" : "Building Wavesmith. This takes a minute.\n");
+  try {
+    // The way back for wavesmith update, when this one can't be built.
+    if (older && made.commit && !io.hasKeptBuild()) io.keepBuild(made.commit);
+  } catch (error) {
+    io.stderr(`${(error as Error).message}\n`);
+  }
+  const built = io.exec("pnpm", ["build"]);
+  if (built.code === 0) {
+    noteBuild(io, packagesFit(io));
+    return 0;
+  }
+  io.stderr(
+    !inUpdate && (older || io.hasKeptBuild())
+      ? "The build failed, because the last update did not finish.\nFix: wavesmith update\nIt installs what is missing. If that does not work either, it goes back to the version from before, when that one is known.\n"
+      : "The build failed.\nFix: run wavesmith doctor\n",
+  );
+  return built.code || 1;
 }
 
 /** False when a page is left that may not be ours. */
@@ -367,20 +456,83 @@ async function stop(io: CliIo): Promise<number> {
   return pageGone ? code : 1;
 }
 
-async function stopCopy(io: CliIo): Promise<number> {
+/** The app itself, below the pnpm on record. Only what `wavesmith start` opened, and proven right now. */
+function provenApps(io: CliIo, listeners: readonly PortListener[]): Seen[] {
+  return listeners.flatMap(({ pid, ours, opener }) => {
+    const identity = ours && opener ? io.processIdentity(pid) : null;
+    return identity && isAppServer(identity) ? [{ pid, startedAt: identity.startedAt }] : [];
+  });
+}
+
+const isStill = (io: CliIo, { pid, startedAt }: Seen) => io.processIdentity(pid)?.startedAt === startedAt;
+
+/** Waits until none of them is left. False when one still is after 5 seconds. */
+function waitForEnd(io: CliIo, seen: readonly Seen[]): boolean {
+  for (let i = 0; i < 25; i += 1) {
+    if (!seen.some((process) => isStill(io, process))) return true;
+    io.sleep(200);
+  }
+  return !seen.some((process) => isStill(io, process));
+}
+
+/** They were asked to end. What does not is ended, so that the port is free for the next start. */
+function endFor(io: CliIo, seen: readonly Seen[], port: number): boolean {
+  if (waitForEnd(io, seen)) return true;
+  for (const process of seen) if (isStill(io, process)) io.signalOnly(process.pid, "SIGKILL");
+  if (waitForEnd(io, seen)) return true;
+  io.stderr(`The Wavesmith on port ${port} has not ended yet.\nFix: wait a moment, then run: wavesmith stop\n`);
+  return false;
+}
+
+const ENGINE_PORT = 8001;
+/** The next engine can't start while the one before has its port. After this the command goes on, and says so. */
+const ENGINE_WAIT_SECONDS = 30;
+
+/** A copy without a record, that `wavesmith start` opened. Its opener is asked, and ends the app and the engine in its own way. */
+function endOpened(io: CliIo, { port, opened }: LostCopy): boolean {
+  const apps = provenApps(io, opened);
+  const openers = opened.flatMap(({ opener }) => (opener ? [opener] : []));
+  const children = openers.flatMap((opener) => opener.children);
+  const hadEngine = children.some(({ pid }) => commandHasMarker(io.processIdentity(pid)?.command ?? "", ENGINE_MARKER));
+  for (const opener of openers) if (matches(io, opener.pid, opener.startedAt, SUPERVISOR_MARKER)) io.signalOnly(opener.pid, "SIGTERM");
+  if (!endFor(io, [...openers, ...apps], port)) return false;
+  // The engine is asked by its opener only, and not signalled from here.
+  const engineLeft = () => children.some((child) => isStill(io, child)) || (hadEngine && io.listenAddresses(ENGINE_PORT).length > 0);
+  if (!engineLeft()) return true;
+  io.stdout(`Waiting for the music engine to end, for up to ${ENGINE_WAIT_SECONDS} seconds.\n`);
+  for (let i = 0; i < ENGINE_WAIT_SECONDS * 5 && engineLeft(); i += 1) io.sleep(200);
+  if (engineLeft()) io.stdout("The music engine from before has not ended yet. If songs can't be made later, type: wavesmith stop, then: wavesmith start\n");
+  return true;
+}
+
+async function stopCopy(io: CliIo, { quiet = false } = {}): Promise<number> {
   const record = parsePid(io.readText(pidPath(io)));
   const targets = ownedProcesses(io, record);
   if (targets.length === 0) {
-    if (blockedByUnproven(io)) return 1;
+    if (await blockedByUnproven(io)) return 1;
     const lost = await lostCopy(io, record);
+    if (lost && lost.opened.length > 0) {
+      if (!endOpened(io, lost)) return 1;
+      const left = unprovenPids(io, record);
+      if (left.pids.length > 0) {
+        io.stderr(unprovenMessage(left));
+        return 1;
+      }
+      io.remove(pidPath(io));
+      if (!quiet) io.stdout("Wavesmith stopped.\n");
+      return 0;
+    }
     io.remove(pidPath(io));
     if (lost && !lost.elsewhere) {
       io.stderr(asMessage(lostText(lost)));
       return 1;
     }
-    io.stdout(lost?.silent ? `No Wavesmith from this folder is running.\n${lostText(lost).detail}\n` : "Wavesmith is not running.\n");
+    if (!quiet) io.stdout(lost?.silent ? `No Wavesmith from this folder is running.\n${lostText(lost).detail}\n` : "Wavesmith is not running.\n");
     return 0;
   }
+  const port = record?.port ?? portFrom(io.env);
+  // Looked at before: once its parents are gone, nothing shows any more that the app is one of them.
+  const apps = provenApps(io, io.loopbackListeners(port) ?? []);
   for (const target of targets) io.signal(target.pid, "SIGTERM");
   for (let i = 0; i < 25; i += 1) {
     if (targets.every((target) => !io.pidAlive(target.pid))) break;
@@ -402,117 +554,97 @@ async function stopCopy(io: CliIo): Promise<number> {
     io.stderr(unprovenMessage(left));
     return 1;
   }
+  if (!endFor(io, apps, port)) return 1;
   io.remove(pidPath(io));
-  io.stdout("Wavesmith stopped.\n");
+  if (!quiet) io.stdout("Wavesmith stopped.\n");
   return 0;
 }
 
-async function status(io: CliIo): Promise<number> {
-  const port = portFrom(io.env);
+/** For the installer and other programs. "partly": some of its processes are left. "unsure": one may be running that is not proven to be this copy. */
+type CopyState = "running" | "older" | "partly" | "unsure" | "updating" | "stopped";
+
+async function status(io: CliIo, json: boolean): Promise<number> {
   const record = parsePid(io.readText(pidPath(io)));
-  const running = supervisorMatches(io, record);
-  if (!running) {
-    const unproven = unprovenPids(io, record);
-    if (unproven.pids.length > 0) {
-      io.stdout(unprovenMessage(unproven));
-      return 0;
-    }
-    const lost = await lostCopy(io, record);
-    if (lost) {
-      io.stdout(asMessage(lostText(lost)));
-      return 0;
-    }
-    io.stdout("Wavesmith is not running.\nStart it with: wavesmith start\n");
+  let port = record?.port ?? portFrom(io.env);
+  const tell = (state: CopyState, text: string) => {
+    io.stdout(json ? `${JSON.stringify({ state, port })}\n` : text);
     return 0;
+  };
+  if (!supervisorMatches(io, record)) {
+    if (io.updateRunning()) return tell("updating", "Wavesmith is being updated.\nTo see how far it is: wavesmith logs -f\n");
+    const unproven = await unprovenLeft(io, record);
+    if (unproven.pids.length > 0) return tell("unsure", unprovenMessage(unproven));
+    const lost = await lostCopy(io, record);
+    if (lost && lost.opened.length === 0) return tell(lost.elsewhere ? "stopped" : "unsure", asMessage(lostText(lost)));
+    if (!lost) {
+      // What is left of one that lost its first process is ended by stop, and by the next start.
+      return ownedProcesses(io, record).length > 0
+        ? tell("partly", "Only a part of Wavesmith is still running.\nTo restart it: wavesmith start\nTo end it: wavesmith stop\n")
+        : tell("stopped", "Wavesmith is not running.\nStart it with: wavesmith start\n");
+    }
+    port = lost.port;
   }
-  const listen = io.listenAddresses(record?.port ?? port);
-  const app = listen.length > 0 ? await io.runningApp(record?.port ?? port) : null;
+  const listen = io.listenAddresses(port);
+  const app = listen.length > 0 ? await io.runningApp(port) : null;
   const old = isOldBuild(io, app);
-  // The menu bar app shows the first line only. The installer looks for "Wavesmith is running." in it.
-  io.stdout(`${old ? "An older Wavesmith is running." : "Wavesmith is running."}${app === "silent" ? " It is not answering at the moment." : ""}\n`);
-  io.stdout(`App    ${appUrl(record?.port ?? port)}\n`);
-  io.stdout(
-    listen.length === 0
-      ? "The app port is not open yet.\n"
-      : `Listening on ${listen.join(", ")}.\n`,
+  // The menu bar app shows the first line only. An older installer looks for "Wavesmith is running." in it.
+  return tell(
+    old ? "older" : "running",
+    `${old ? "An older Wavesmith is running." : "Wavesmith is running."}${app === "silent" ? " It is not answering at the moment." : ""}\n` +
+      `App    ${appUrl(port)}\n` +
+      (listen.length === 0 ? "The app port is not open yet.\n" : `Listening on ${listen.join(", ")}.\n`) +
+      (old ? asMessage(outdatedText(port)) : ""),
   );
-  if (old) io.stdout(asMessage(outdatedText(record?.port ?? port)));
-  return 0;
 }
 
-async function open(io: CliIo): Promise<number> {
+async function open(io: CliIo, flags: Flags): Promise<number> {
   const record = parsePid(io.readText(pidPath(io)));
-  const port = record?.port ?? portFrom(io.env);
+  let port = record?.port ?? portFrom(io.env);
   if (!supervisorMatches(io, record)) {
-    if (blockedByUnproven(io)) return 1;
+    if (await blockedByUnproven(io)) return 1;
     const lost = await lostCopy(io, record);
-    io.stderr(lost ? asMessage(lostText(lost)) : "Wavesmith is not running.\nFix: wavesmith start\n");
-    return 1;
+    if (!lost || lost.opened.length === 0) {
+      io.stderr(lost ? asMessage(lostText(lost)) : "Wavesmith is not running.\nFix: wavesmith start\n");
+      return 1;
+    }
+    port = lost.port;
   }
-  if (await runsOldBuild(io, port)) {
-    io.stderr(asMessage(outdatedText(port)));
-    return 1;
-  }
+  // The start opens the page when it answers.
+  if (await runsOldBuild(io, port)) return start(io, { ...flags, noOpen: false }, { port, command: "open" });
   io.openUrl(appUrl(port));
   io.stdout(`Opening ${appUrl(port)}\n`);
   return 0;
 }
 
-async function update(io: CliIo): Promise<number> {
-  if (blockedByUnproven(io)) return 1;
-  const record = parsePid(io.readText(pidPath(io)));
-  const lost = await lostCopy(io, record);
-  if (lost && !lost.elsewhere) {
-    // Its page would lose the files it is made of.
-    io.stderr(asMessage(lostText(lost), lost.silent ? "" : "Then run: wavesmith update\n"));
-    return 1;
-  }
-  const wasRunning = ownedProcesses(io, record).length > 0;
-  if (wasRunning) {
-    io.stdout("Stopping Wavesmith before the update. Your songs, data/, and .env stay where they are.\n");
-    if ((await stop(io)) !== 0) return 1;
-  } else {
-    io.stdout("Updating Wavesmith. Your songs, data/, and .env stay where they are.\n");
-  }
-  for (const [command, ...args] of updateCommands()) {
-    if (!command) continue;
-    io.stdout(`\n$ ${[command, ...args].join(" ")}\n`);
-    const result = io.exec(command, args);
-    if (result.code === 0 && command === "pnpm" && args[0] === "install" && !io.libraryLoads()) {
-      // pnpm keeps what it built for the Node that was there before.
-      io.stdout("\n$ pnpm rebuild better-sqlite3\n");
-      io.exec("pnpm", ["rebuild", "better-sqlite3"]);
-      if (!io.libraryLoads()) {
-        io.stderr(libraryProblem(io));
-        return 1;
+function updateParts(flags: Flags): UpdateParts {
+  return {
+    stop: async (io, quiet) => (await (quiet ? stopCopy(io, { quiet }) : stop(io))) === 0,
+    start: async (io, port) => (await start(io, { ...flags, foreground: false }, { port, inUpdate: true })) === 0,
+    libraryProblem,
+    async olderCopy(io) {
+      const record = parsePid(io.readText(pidPath(io)));
+      const lost = supervisorMatches(io, record) ? null : await lostCopy(io, record);
+      const port = supervisorMatches(io, record) ? record!.port : lost && lost.opened.length > 0 ? lost.port : null;
+      return port !== null && (await runsOldBuild(io, port)) ? port : null;
+    },
+    async findRunning(io) {
+      if (await blockedByUnproven(io)) return "blocked";
+      const record = parsePid(io.readText(pidPath(io)));
+      const lost = await lostCopy(io, record);
+      if (lost && !lost.elsewhere && lost.opened.length === 0) {
+        // Its page would lose the files it is made of.
+        io.stderr(asMessage(lostText(lost), lost.silent ? "" : "Then run: wavesmith update\n"));
+        return "blocked";
       }
-    }
-    if (result.code !== 0) {
-      io.stderr(
-        command === "git" && !io.exists(`${io.root}/.git`)
-          ? "This copy has no .git folder, so it can't update itself. It still works as it is.\n" +
-              "Fix: install Wavesmith again as in the README, into a new folder, and move data/ and .env there.\n"
-          : `That step failed (${command}).\nFix: run wavesmith doctor\n`,
-      );
-      return result.code || 1;
-    }
-  }
-  if (wasRunning) {
-    io.stdout("\nStarting Wavesmith again.\n");
-    return start(io, {
-      noOpen: false,
-      foreground: false,
-      follow: false,
-      deleteData: false,
-      deleteWeights: false,
-      deep: false,
-    });
-  }
-  io.stdout("\nUpdate finished. Start again with: wavesmith start\n");
-  return 0;
+      if (lost && lost.opened.length > 0) return lost.port;
+      return record && ownedProcesses(io, record).length > 0 ? record.port : null;
+    },
+  };
 }
 
 async function doctor(io: CliIo, flags: Flags): Promise<number> {
+  // Only here: it needs a package, and stop and update must run without any.
+  const { inspectGrokBuild } = await import("./grok-build.ts");
   const commands = {
     brew: io.command("brew"),
     node: io.command("node"),
@@ -523,9 +655,11 @@ async function doctor(io: CliIo, flags: Flags): Promise<number> {
     git: io.command("git"),
   };
   const record = parsePid(io.readText(pidPath(io)));
-  const lost = await lostCopy(io, record);
-  const appRunning = supervisorMatches(io, record);
-  const appPort = record?.port ?? portFrom(io.env);
+  const found = await lostCopy(io, record);
+  // One that wavesmith start opened needs no record.
+  const lost = found && found.opened.length > 0 ? null : found;
+  const appRunning = supervisorMatches(io, record) || (found !== null && lost === null);
+  const appPort = found?.port ?? record?.port ?? portFrom(io.env);
   // A running copy knows whether its models are loaded, and then a song needs less room.
   const app = appRunning ? await io.runningApp(appPort) : null;
   const input: DoctorInput = {

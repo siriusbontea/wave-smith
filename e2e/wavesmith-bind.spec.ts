@@ -134,7 +134,7 @@ test("wavesmith start binds 127.0.0.1:3000 only", async () => {
 test("wavesmith stop ends the app when its supervisor was killed", async () => {
   await withCopy(async ({ wavesmith, supervisorPid }) => {
     process.kill(supervisorPid, "SIGKILL");
-    await expect.poll(() => wavesmith("status")).toContain("Wavesmith is not running.");
+    await expect.poll(() => wavesmith("status")).toContain("Only a part of Wavesmith is still running.");
     expect(listeners(3000)).toContain("127.0.0.1");
     expect(wavesmith("stop")).toContain("Wavesmith stopped.");
     await expect.poll(() => listeners(3000), { timeout: 30_000 }).toEqual([]);

@@ -4,6 +4,7 @@ node_modules/
 
 # Build output (anchored — only repo-root dirs)
 /.next/
+/.next-before-update/
 /out/
 /dist/
 

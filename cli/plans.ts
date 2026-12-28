@@ -14,7 +14,8 @@ import { loadEnv, type EnvText } from "./envfile.ts";
 export function updateCommands(): string[][] {
   return [
     ["git", "pull", "--ff-only"],
-    ["pnpm", "install"],
+    // Without a terminal, pnpm would refuse to replace packages that another pnpm installed.
+    ["pnpm", "install", "--config.confirm-modules-purge=false"],
     ["pnpm", "db:migrate"],
     ["pnpm", "build"],
   ];
@@ -48,7 +49,7 @@ export interface UninstallInspect {
 const OWN_TOOL = /^(uv|node|node-v[\d.]+|pnpm-[\d.]+|download\.\w+)$/;
 export const OWN_TOOL_LINKS = ["bin/node", "bin/pnpm", "bin/uv"] as const;
 /** What the wavesmith command and the setup page put in the state folder. */
-const OWN_STATE = /^(root|wavesmith\.(pid|log)|setup-ui\.(pid(\.\w+)?|log)|start\.lock(\.stale\.\d+)?)$/;
+const OWN_STATE = /^(root|update\.json(\.new)?|wavesmith\.(pid|log)|setup-ui\.(pid(\.\w+)?|log)|installer-port|(start|update)\.lock(\.stale\.\d+)?)$/;
 
 function contains(folder: string, target: string): boolean {
   const rel = path.relative(folder, target);

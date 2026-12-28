@@ -259,10 +259,12 @@ describe("install.sh on Linux, with every other program replaced by a stand-in",
     setUp?: (home: string) => void;
     /** Runs it in a terminal, and types these. Without it there is no terminal at all. */
     answers?: [question: string, answer: string][];
+    /** Looks at the temporary home before it goes. */
+    keep?: (home: string) => void;
   }
 
   /** Only these programs exist. It is piped, as with curl, so its folder is inside the temporary home. */
-  async function install(programs: Record<string, string>, extra: (home: string) => Record<string, string> = () => ({}), { system = "Linux", args = ["--demo"], setUp, answers }: Run = {}) {
+  async function install(programs: Record<string, string>, extra: (home: string) => Record<string, string> = () => ({}), { system = "Linux", args = ["--demo"], setUp, answers, keep }: Run = {}) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ws linux "));
     const bin = path.join(home, "bin");
     fs.mkdirSync(bin);
@@ -292,6 +294,7 @@ describe("install.sh on Linux, with every other program replaced by a stand-in",
     const left = fs.readdirSync(home, { recursive: true, encoding: "utf8" }).filter((name) => !before.has(name));
     const read = (name: string) => (left.includes(name) ? fs.readFileSync(path.join(home, name), "utf8") : null);
     const progress = read("other/songs/setup-progress.json");
+    keep?.(home);
     fs.rmSync(home, { recursive: true, force: true });
     return { ...run, left, progress };
   }
@@ -332,25 +335,161 @@ esac`;
     expect(bad.left.filter((name) => /node|download/.test(name))).toEqual([]);
   });
 
-  it.each(["Darwin", "Linux"] as const)("refuses while Wavesmith is running, before it changes anything, and goes on after a stop (%s)", async (system) => {
-    const ran = 'echo "$0 ran"; exit 1';
-    const attempt = (said: string) =>
-      install({ brew: ran, git: ran, curl: ran, "apt-get": ran, sudo: ran }, (home) => ({ WAVESMITH_HOME: path.join(home, "Wavesmith") }), {
+  /**
+   * A demo copy, up to the end. Its command is a stand-in that is running until it is stopped, and `calls`
+   * has what was asked of it and of git and pnpm, in order.
+   */
+  async function overCopy({ system, leftPort = "", json = true, first = "running", stop = "", build = "exit 0", song = false }: { system: "Linux" | "Darwin"; leftPort?: string; json?: boolean; first?: string; stop?: string; build?: string; song?: boolean }) {
+    let calls: string[] = [];
+    let keptBuild = true;
+    let namesPort: string | null = null;
+    const portFile = system === "Darwin" ? "Library/Application Support/Wavesmith/installer-port" : ".local/state/wavesmith/installer-port";
+    const log = (name: string, more = "exit 0") => `echo "${name} $*" >>"$HOME/calls"\n${more}`;
+    const ran = await install(
+      {
+        ...Object.fromEntries(["ffmpeg", "ffprobe", "chmod", "sleep", "uv", "python3.12"].map((name) => [name, "exit 0"])),
+        curl: `case "$*" in *127.0.0.1:3183/api/jobs) echo '{"jobs":[{"id":"1","status":"${song ? "queued" : "succeeded"}"}]}' ;; esac`,
+        brew: 'case "$1" in --version) echo "Homebrew 1" ;; --prefix) echo /nowhere ;; *) exit 1 ;; esac',
+        git: log("git", 'case "$*" in *pull*) echo pulled >"$HOME/pulled" ;; esac'),
+        df: 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "/dev/x 9 9 99999999 5% /"',
+      },
+      undefined,
+      {
         system,
         setUp: (home) => {
-          for (const dir of ["scripts", "node_modules"]) fs.mkdirSync(path.join(home, "Wavesmith", dir), { recursive: true });
-          fs.writeFileSync(path.join(home, "Wavesmith/scripts/wavesmith"), `#!/bin/sh\n[ "$1" = status ] && echo '${said}'\n`, { mode: 0o755 });
+          const put = (name: string, text = "#!/bin/sh\nexit 0\n") => {
+            fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+            fs.writeFileSync(path.join(home, name), text, { mode: 0o755 });
+          };
+          // The installer puts this folder before all others, also before Homebrew's own.
+          const tools = path.join(home, ".local/share/wavesmith/bin");
+          fs.mkdirSync(tools, { recursive: true });
+          fs.symlinkSync(process.execPath, path.join(tools, "node"));
+          for (const name of ["git", "brew"]) fs.copyFileSync(path.join(home, "bin", name), path.join(tools, name));
+          const version = /PNPM_VERSION="([\d.]+)"/.exec(fs.readFileSync(path.join(root, "scripts/install.sh"), "utf8"))![1];
+          const pnpm = `#!/bin/sh\n${log("pnpm", `case "$1" in build) ${build} ;; esac`)}\n`;
+          put(`.local/share/wavesmith/pnpm-${version}/bin/pnpm.mjs`, pnpm);
+          put("bin/pnpm", pnpm);
+          put(".local/bin/pnpm", pnpm);
+          put("Wavesmith/package.json", '{\n  "name": "wavesmith"\n}\n');
+          fs.cpSync(path.join(root, "cli"), path.join(home, "Wavesmith/cli"), { recursive: true });
+          fs.mkdirSync(path.join(home, "Wavesmith/.git"));
+          put("Wavesmith/node_modules/better-sqlite3/index.js", "module.exports = function () {};");
+          for (const name of ["setup-ui.sh", "setup.sh", "install.sh", "wavesmith-login.sh", "build-mac-app.sh", "mark-setup-stopped.sh"]) put(`Wavesmith/scripts/${name}`);
+          put("Wavesmith/.env", "PORT=3000\n");
+          put("state", first);
+          if (leftPort) put(portFile, `${leftPort}\n`);
+          put("Wavesmith/.next-before-update/BUILD_ID", "old");
+          put(
+            "Wavesmith/scripts/wavesmith",
+            `#!/bin/sh
+state="$(cat "$HOME/state")"
+[ "$state" = hidden ] && { [ -e "$HOME/pulled" ] && state=older || state=stopped; }
+case "$*" in
+  "status --json") port=3183; [ "$state" = stopped ] && port=3000; ${json ? `echo '{"state":"'$state'","port":'$port'}'` : 'echo "Unknown option: --json"; exit 1'} ;;
+  status) case "$state" in running) echo "Wavesmith is running."; echo "App    http://127.0.0.1:3183" ;; lost) echo "A Wavesmith is running on port 3000, but the record of it is gone, so wavesmith stop can't end it." ;; stopped) echo "Wavesmith is not running." ;; *) echo "$state" ;; esac ;;
+  stop) echo "wavesmith stop" >>"$HOME/calls"; ${stop || 'echo stopped >"$HOME/state"; echo "Wavesmith stopped."'} ;;
+  __menu-bar) echo "wavesmith menu bar" >>"$HOME/calls" ;;
+  __built) echo "note: built" >>"$HOME/calls" ;;
+  __packages-change) echo "note: packages change" >>"$HOME/calls" ;;
+  start) echo "wavesmith start on \${PORT:-the usual port}" >>"$HOME/calls" ;;
+esac
+`,
+          );
         },
-      });
-    for (const said of ["Wavesmith is running.", "An older Wavesmith is running.", "Wavesmith is running. It is not answering at the moment.", "Wavesmith may still be running."]) {
-      const refused = await attempt(said);
-      expect(refused.status).toBe(1);
-      expect(refused.text).toContain("Wavesmith is running. Type wavesmith stop, then run the installer again.");
-      expect(refused.text).not.toMatch(/ ran|==>|browser/);
-      expect(refused.left).toEqual([]);
+        keep: (home) => {
+          keptBuild = fs.existsSync(path.join(home, "Wavesmith/.next-before-update"));
+          namesPort = fs.existsSync(path.join(home, portFile)) ? fs.readFileSync(path.join(home, portFile), "utf8").trim() : null;
+          calls = fs.existsSync(path.join(home, "calls")) ? fs.readFileSync(path.join(home, "calls"), "utf8").trim().split("\n") : [];
+        },
+      },
+    );
+    return { ...ran, keptBuild, namesPort: namesPort as string | null, calls: calls.filter((line) => line !== "pnpm --version").map((line) => line.replace(/^(git) -C \S.*Wavesmith /, "$1 ")) };
+  }
+
+  it.each(["Darwin", "Linux"] as const)("the installer stops a running Wavesmith itself, before it changes its files (%s)", async (system) => {
+    const cases = [
+      { first: "running" },
+      { first: "older" },
+      // An older command, which knows words only.
+      { first: "running", json: false },
+      { first: "An older Wavesmith is running.", json: false },
+    ];
+    for (const more of cases) {
+      const done = await overCopy({ system, ...more });
+      expect(done.status, done.text).toBe(0);
+      expect(done.calls[0]).toBe("wavesmith stop");
+      expect(done.calls).toContain("git pull --ff-only");
+      expect(done.text).toContain("==> Stopping Wavesmith\n");
+      expect(done.text).toContain("Wavesmith is installed, and it is running again.");
+      expect(done.text).not.toMatch(/Type wavesmith stop|type there/);
     }
-    if (system === "Linux") expect((await attempt("Wavesmith is not running.")).text).toContain("==> Checking the programs");
-  }, 30_000);
+    // One that only the new command sees.
+    const hidden = await overCopy({ system, first: "hidden" });
+    expect(hidden.status, hidden.text).toBe(0);
+    expect(hidden.calls.indexOf("wavesmith stop")).toBeGreaterThan(hidden.calls.indexOf("git pull --ff-only"));
+    expect(hidden.calls.indexOf("wavesmith stop")).toBeLessThan(hidden.calls.findIndex((call) => call.startsWith("pnpm")));
+  }, 60_000);
+
+  it.each(["Darwin", "Linux"] as const)("the installer starts it again at the end, where it comes back on its own port, and only when it was running (%s)", async (system) => {
+    const done = await overCopy({ system });
+    expect(done.calls.at(-1)).toBe("wavesmith start on 3183");
+    const words = await overCopy({ system, json: false });
+    expect(words.calls.at(-1)).toBe("wavesmith start on 3183");
+    expect(done.calls.slice(-3, -1)).toEqual(["pnpm build", "note: built"]);
+    // Until the build is noted, the one that is there does not count as up to date.
+    const change = done.calls.indexOf("note: packages change");
+    expect(change).toBeGreaterThan(done.calls.indexOf("git pull --ff-only"));
+    expect(change).toBeLessThan(done.calls.findIndex((call) => call.startsWith("pnpm")));
+    const still = await overCopy({ system, first: "stopped" });
+    expect(still.status, still.text).toBe(0);
+    // One that is open is closed and opened again by the command, as in an update.
+    expect(still.calls.filter((call) => call.startsWith("wavesmith"))).toEqual(system === "Darwin" ? ["wavesmith menu bar"] : []);
+    expect(still.text).toContain("  wavesmith start\n");
+    const broken = await overCopy({ system, build: "exit 1" });
+    // The build of a cut-short update is the way back until there is a new one.
+    expect([broken.status, broken.keptBuild, still.keptBuild]).toEqual([1, true, false]);
+    expect(broken.text).toContain("Wavesmith was stopped for this and is not running now. When the problem is solved, run the installer again, then type: PORT=3183 wavesmith start\n");
+    expect(broken.calls).not.toContain("note: built");
+    // The next run finds it stopped, and names the port that this one left.
+    expect([broken.namesPort, done.namesPort]).toEqual(["3183", null]);
+    const next = await overCopy({ system, first: "stopped", leftPort: "3183" });
+    expect(next.text).toContain("  PORT=3183 wavesmith start\n\nThat opens http://127.0.0.1:3183 when the app is ready.\n");
+    expect(next.namesPort).toBeNull();
+    expect(still.text).toContain("That opens http://127.0.0.1:3000 when the app is ready.\n");
+  }, 60_000);
+
+  it.each(["Darwin", "Linux"] as const)("the installer refuses when that copy could not be stopped, with its words, and changes nothing (%s)", async (system) => {
+    const words = 'echo "The Wavesmith on port 3183 has not ended yet." >&2';
+    const cases = [
+      { first: "running", stop: `${words}; exit 1` },
+      // Says that it did, and is still there.
+      { first: "running", stop: words },
+      { first: "Wavesmith may still be running.", json: false, stop: `${words}; exit 1` },
+      { first: "lost", json: false, stop: `${words}; exit 1` },
+    ];
+    for (const more of cases) {
+      const refused = await overCopy({ system, ...more });
+      expect(refused.status).toBe(1);
+      expect(refused.text).toContain(
+        `The Wavesmith on port 3183 has not ended yet.\n❌ ${more.first === "running" ? "Wavesmith is running and could not be stopped" : "It is not certain whether this Wavesmith is running"}, so its files were left as they are.`,
+      );
+      expect(refused.text).not.toContain("Setup did not finish");
+      expect(refused.calls).toEqual(["wavesmith stop"]);
+    }
+    const updating = await overCopy({ system, first: "updating" });
+    expect([updating.status, updating.calls]).toEqual([1, []]);
+    expect(updating.text).toContain("Wavesmith is being updated right now.");
+  }, 60_000);
+
+  it.each(["Darwin", "Linux"] as const)("the installer waits while a song is being made, and stops nothing (%s)", async (system) => {
+    for (const more of [{}, { json: false }, { first: "older" }]) {
+      const waits = await overCopy({ system, song: true, ...more });
+      expect([waits.status, waits.calls]).toEqual([1, []]);
+      expect(waits.text).toContain("❌ Wavesmith is making a song right now, so it was left running. When the song is done, run the installer again.\n   To end it now, and lose that song, type wavesmith stop first.\n");
+      expect(waits.text).not.toContain("Setup did not finish");
+    }
+  }, 60_000);
 
   it("on Linux says that the engine was never run there, and asks first when there is a terminal", async () => {
     const git = "exit 0";

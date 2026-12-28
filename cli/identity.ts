@@ -235,12 +235,14 @@ function readPsIdentity(pid: number): ProcessIdentity | null {
     startedAt = `${utc} UTC`;
   }
   const command = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", env });
-  const comm = spawnSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", env });
+  const comm = spawnSync("ps", ["-o", "stat=,comm=", "-p", String(pid)], { encoding: "utf8", env });
   if (command.status !== 0) return null;
   const cmd = command.stdout.trim();
   if (!cmd) return null;
-  const listed = (comm.stdout || "").trim();
-  const executable = realExecutable(pid, env) || listed;
+  const [, state = "", listed = ""] = /^\s*(\S+)\s+(.*)$/m.exec(comm.stdout || "") ?? [];
+  // It has ended, and only waits until its parent takes note. Linux has no command line for it either.
+  if (state.startsWith("Z")) return null;
+  const executable = realExecutable(pid, env) || listed.trim();
   return { command: cmd, startedAt, localStartedAt, executable };
 }
 

@@ -133,12 +133,86 @@ in_own_folder() {
   return 1
 }
 
-# True while the copy in DEST is running, or may be. The installer changes the files it is using.
-is_running() {
-  [[ -d "$DEST/node_modules" && -x "$DEST/scripts/wavesmith" ]] || return 1
-  case "$("$DEST/scripts/wavesmith" status 2>/dev/null </dev/null || true)" in
-    *"Wavesmith is running."* | *"may still be running"*) return 0 ;;
+# How the copy in DEST is: running, older, partly, unsure, updating or stopped. RUNNING_PORT is its port,
+# when it says so. A stopped one names the usual port.
+RUNNING_PORT=""
+copy_state() {
+  local answer
+  COPY_STATE="stopped"
+  RUNNING_PORT=""
+  [[ -d "$DEST/node_modules" && -x "$DEST/scripts/wavesmith" ]] || return 0
+  answer="$("$DEST/scripts/wavesmith" status --json 2>/dev/null </dev/null || true)"
+  if [[ "$answer" =~ \"state\":\"([a-z]+)\" ]]; then
+    COPY_STATE="${BASH_REMATCH[1]}"
+    if [[ "$answer" =~ \"port\":([0-9]+) ]]; then RUNNING_PORT="${BASH_REMATCH[1]}"; fi
+    return 0
+  fi
+  # A command from before --json. It can say this in words only.
+  answer="$("$DEST/scripts/wavesmith" status 2>/dev/null </dev/null || true)"
+  if [[ "$answer" =~ App\ +http://127\.0\.0\.1:([0-9]+) ]]; then RUNNING_PORT="${BASH_REMATCH[1]}"; fi
+  case "$answer" in
+    "Wavesmith is running."* | "An older Wavesmith is running."*) COPY_STATE="running" ;;
+    *"may still be running"* | *"the record of it is gone"*) COPY_STATE="unsure" ;;
   esac
+}
+
+# The installer changes the files that a running copy is using, so it ends that copy first, with the copy's
+# own command. WAS_RUNNING is 1 afterwards, and START_PORT is where it was. It is left alone while it makes
+# a song. When it could not be stopped, prints why and returns 1.
+# A run that fails after the stop leaves the port in the state folder, for the next one to name.
+WAS_RUNNING=0
+START_PORT=""
+START_LINE="wavesmith start"
+port_file() {
+  local state="${HOME}/Library/Application Support/Wavesmith"
+  if [[ "$(uname -s)" != "Darwin" ]]; then state="${XDG_STATE_HOME:-${HOME}/.local/state}/wavesmith"; fi
+  printf '%s/installer-port' "${WAVESMITH_STATE_DIR:-$state}"
+}
+use_port() {
+  START_PORT="$1"
+  START_LINE="wavesmith start"
+  if [[ -n "$1" && "$1" != "3000" ]]; then START_LINE="PORT=$1 wavesmith start"; fi
+}
+stop_running() {
+  local said before port jobs
+  copy_state
+  before="$COPY_STATE"
+  port="$RUNNING_PORT"
+  if [[ "$COPY_STATE" == "stopped" ]]; then return 0; fi
+  if [[ "$COPY_STATE" == "updating" ]]; then
+    printf '❌ Wavesmith is being updated right now. Wait until that is done, then run the installer again.\n' >&2
+    return 1
+  fi
+  # Without an answer it goes on, as wavesmith start does.
+  jobs=""
+  if [[ "$COPY_STATE" != "unsure" && -n "$port" ]]; then
+    jobs="$(curl -fsS --noproxy '*' --max-time 6 "http://127.0.0.1:${port}/api/jobs" 2>/dev/null || true)"
+  fi
+  if [[ "$jobs" =~ \"status\":\"(running|queued)\" ]]; then
+    printf '❌ Wavesmith is making a song right now, so it was left running. When the song is done, run the installer again.\n   To end it now, and lose that song, type wavesmith stop first.\n' >&2
+    return 1
+  fi
+  printf '\n==> Stopping Wavesmith\n'
+  if said="$("$DEST/scripts/wavesmith" stop 2>&1 </dev/null)"; then
+    copy_state
+    if [[ "$COPY_STATE" == "stopped" ]]; then
+      if [[ "$before" != "unsure" ]]; then
+        WAS_RUNNING=1
+        use_port "$port"
+        if [[ -n "$port" ]]; then
+          mkdir -p "$(dirname "$(port_file)")" && printf '%s\n' "$port" >"$(port_file)" || true
+        fi
+        printf '   It is started again at the end. Your songs stay where they are.\n'
+      fi
+      return 0
+    fi
+  fi
+  printf '%s\n' "$said" >&2
+  if [[ "$before" == "unsure" ]]; then
+    printf '❌ It is not certain whether this Wavesmith is running, so its files were left as they are. Do what the lines above say, then run the installer again.\n' >&2
+    return 1
+  fi
+  printf '❌ Wavesmith is running and could not be stopped, so its files were left as they are. Do what the lines above say, then run the installer again.\n' >&2
   return 1
 }
 
@@ -308,6 +382,8 @@ wavesmith_use_node() {
 }
 # WAVESMITH_NODE_END
 
+# 1 when this run ended before it changed anything of the copy, because that one was in use.
+LEFT_ALONE=0
 cleanup() {
   local status=$?
   [[ -z "${tmp:-}" ]] || rm -rf "$tmp"
@@ -321,7 +397,11 @@ cleanup() {
   elif [[ "$status" -ne 0 && -n "${progress:-}" ]]; then
     printf '   Setup did not finish. If a browser window is open, it says what to do next. Your songs stay put.\n' >&2
   elif [[ "$status" -ne 0 ]]; then
-    printf '   Setup did not finish. Your songs stay put.\n' >&2
+    # Before anything began there is no setup to finish, and the line above says it all.
+    if [[ "$LEFT_ALONE" -eq 0 ]]; then printf '   Setup did not finish. Your songs stay put.\n' >&2; fi
+  fi
+  if [[ "$status" -ne 0 && "$WAS_RUNNING" -eq 1 ]]; then
+    printf '   Wavesmith was stopped for this and is not running now. When the problem is solved, run the installer again, then type: %s\n' "$START_LINE" >&2
   fi
 }
 
@@ -354,12 +434,8 @@ main() {
 
   choose_dest "${BASH_SOURCE[0]:-}" || exit 1
   if keeps_demo "$DEST/.env"; then demo=1; fi
-  stop_while_running() {
-    if is_running; then fail "Wavesmith is running. Type wavesmith stop, then run the installer again."; fi
-  }
 
   if [[ "$os" == "Darwin" ]]; then
-    stop_while_running
     step "Checking Homebrew"
     if ! find_brew; then
       step "Installing Homebrew from the official installer"
@@ -445,7 +521,6 @@ main() {
     fi
     local own_folder
     if own_folder="$(in_own_folder)"; then fail "$own_folder"; fi
-    stop_while_running
     if [[ "$demo" -eq 0 ]]; then
       local models
       models="$(configured_dir ENGINE_DIR engine/ACE-Step-1.5)/checkpoints"
@@ -578,10 +653,17 @@ main() {
   fi
   local repo="${WAVESMITH_REPO:-https://github.com/siriusbontea/wave-smith.git}"
 
-  # Again: installing what was missing can take many minutes.
-  stop_while_running
-  # The page of a setup that failed is still open on port 3000, running the files that change next.
+  # Not earlier: what is missing can take many minutes to install, or end this run, and a song may be playing.
+  # The page of a setup that failed can still be open on port 3000, running the files that change next.
   if [[ -x "$DEST/scripts/setup-ui.sh" ]]; then "$DEST/scripts/setup-ui.sh" stop || true; fi
+  stop_running || { LEFT_ALONE=1; exit 1; }
+  if [[ "$WAS_RUNNING" -eq 0 ]]; then
+    # The port that is named at the end: of the copy that a failed run had stopped, else the one of this shell.
+    local left_port
+    left_port="$(cat "$(port_file)" 2>/dev/null || true)"
+    if [[ ! "$left_port" =~ ^[0-9]+$ ]]; then left_port="${PORT:-}"; fi
+    use_port "$left_port"
+  fi
   local previous_node=""
   if [[ "$os" == "Linux" ]]; then
     # Wavesmith's own Node gets the updates of Node 22 here. A Node of the person's is their own business.
@@ -618,6 +700,8 @@ main() {
     step "Cloning Wavesmith into ${DEST}"
     git clone "$repo" "$DEST"
   fi
+  # An old command does not see its own running copy on a Mac. The one that is there now does.
+  if [[ "$WAS_RUNNING" -eq 0 ]]; then stop_running || exit 1; fi
   if [[ "$os" == "Linux" ]] && ! is_wavesmith_copy "$DEST"; then
     fail "The copy in ${DEST} is not complete. Move it aside and run the installer again."
   fi
@@ -693,6 +777,8 @@ main() {
   fi
 
   step "Installing the app dependencies"
+  # Until the build at the end, the one that is there is not taken for up to date.
+  "$DEST/scripts/wavesmith" __packages-change >/dev/null 2>&1 || true
   if [[ ! -f "$DEST/.env" ]]; then
     cp "$DEST/.env.example" "$DEST/.env"
     note "Created .env from .env.example"
@@ -780,7 +866,8 @@ main() {
 
   if [[ "$os" == "Darwin" ]]; then
     step "Building the menu bar app"
-    if "$DEST/scripts/build-mac-app.sh"; then
+    # As in wavesmith update: one that is open is closed and opened again.
+    if "$DEST/scripts/wavesmith" __menu-bar; then
       note "Wavesmith.app is in ~/Applications"
     else
       note "The menu bar app was not built. The wavesmith command still works."
@@ -792,16 +879,30 @@ main() {
 
   step "Building the production app"
   (cd "$DEST" && pnpm build)
+  # What an update that was cut short had set aside. This build takes its place.
+  rm -rf "$DEST/.next-before-update"
+  # Which files it was made from, for wavesmith update and wavesmith start.
+  "$DEST/scripts/wavesmith" __built >/dev/null 2>&1 || true
 
   # Said only when the command really runs, with what a later shell has.
   local command_problem
   command_problem="$(PATH="$person_path" "$DEST/scripts/wavesmith" help 2>&1 >/dev/null)" ||
     fail "The app is built, but the wavesmith command does not run: ${command_problem}"
 
-  printf '\nWavesmith is installed.\n'
-  printf 'Open a new Terminal window, and type there:\n\n'
-  printf '  wavesmith start\n\n'
-  printf 'That opens http://127.0.0.1:3000 when the app is ready.\n'
+  if [[ "$WAS_RUNNING" -eq 1 ]]; then
+    step "Starting Wavesmith again"
+    WAS_RUNNING=0
+    (if [[ -n "$START_PORT" ]]; then export PORT="$START_PORT"; fi
+      PATH="$person_path" "$DEST/scripts/wavesmith" start) ||
+      fail "Wavesmith is installed, but it did not start. The lines above say why. After that, type: ${START_LINE}"
+    printf '\nWavesmith is installed, and it is running again.\n'
+  else
+    printf '\nWavesmith is installed.\n'
+    printf 'Open a new Terminal window, and type there:\n\n'
+    printf '  %s\n\n' "$START_LINE"
+    printf 'That opens http://127.0.0.1:%s when the app is ready.\n' "${START_PORT:-3000}"
+  fi
+  rm -f "$(port_file)"
   if [[ "$demo" -eq 1 ]]; then
     printf 'This is demo mode: every song is the same short sample. The Guide says how to leave it.\n'
   fi

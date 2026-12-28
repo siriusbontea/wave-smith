@@ -8,17 +8,19 @@ import path from "node:path";
 import { isatty } from "node:tty";
 import { fileURLToPath } from "node:url";
 import { readEnvFiles } from "./envfile.ts";
-import { readProcessIdentity } from "./identity.ts";
+import { commandHasMarker, readProcessIdentity, SUPERVISOR_MARKER } from "./identity.ts";
 import type { CliIo } from "./io.ts";
-import { lockDir, releaseLock, takeStartLock } from "./lock.ts";
+import { dropKeptBuild, hasKeptBuild, keepBuild, keptCommit, putBuildBack } from "./kept-build.ts";
+import { lockDir, lockIsHeld, releaseLock, takeStartLock, updateLockDir } from "./lock.ts";
 import { classifyDelete, commitDelete, deleteClassifyEnv } from "./uninstall-guard.ts";
 import { readShortDisk } from "./memory-room.ts";
 import { readHostedChoice } from "./music-engine.ts";
 import { resolveConfiguredDir } from "./plans.ts";
 import { addressesOnPort, parseLoopbackPids, parseLsof, parseProcNet } from "./ports.ts";
 import { homeDir, repoRoot, stateDirectory } from "./paths.ts";
-import { describeListener, readRunningApp } from "./running-copy.ts";
+import { describeListener, isOpener, readRunningApp } from "./running-copy.ts";
 import { supervise, waitFor } from "./supervise.ts";
+import { cleanEnv } from "./update.ts";
 import { WEIGHT_FILES } from "./weights.ts";
 
 export function realIo(): CliIo {
@@ -40,6 +42,25 @@ export function realIo(): CliIo {
       return null;
     }
   };
+  const takeLock = (dir: string) => {
+    const self = readProcessIdentity(process.pid);
+    if (!self?.startedAt) return false;
+    makeStateDir();
+    return takeStartLock({ dir, ownerPid: process.pid, ownerStartedAt: self.startedAt, identity: readProcessIdentity });
+  };
+  const appendLog = (text: string) => {
+    try {
+      makeStateDir();
+      fs.appendFileSync(logPath, text);
+    } catch {
+      // A full disk. What was said is on the screen too.
+    }
+  };
+  // For this process only. What it starts, such as the app, may start an update of its own later.
+  const detached = process.env.WAVESMITH_UPDATE_DETACHED === "1";
+  const cameFrom = (process.env.WAVESMITH_UPDATE_FROM ?? "").split(",").map(Number).filter((pid) => pid > 1);
+  delete process.env.WAVESMITH_UPDATE_DETACHED;
+  delete process.env.WAVESMITH_UPDATE_FROM;
   const mainPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "main.ts");
 
   return {
@@ -58,6 +79,18 @@ export function realIo(): CliIo {
     writeText(file, data) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, data);
+    },
+    replaceText(file, data) {
+      const next = `${file}.new`;
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(next, data);
+        fs.renameSync(next, file);
+        return true;
+      } catch {
+        fs.rmSync(next, { force: true });
+        return false;
+      }
     },
     remove(file) {
       const verdict = classifyDelete(file, {
@@ -101,15 +134,7 @@ export function realIo(): CliIo {
       return readProcessIdentity(pid);
     },
     acquireStartLock() {
-      const self = readProcessIdentity(process.pid);
-      if (!self?.startedAt) return false;
-      makeStateDir();
-      return takeStartLock({
-        dir: lockDir(stateDir),
-        ownerPid: process.pid,
-        ownerStartedAt: self.startedAt,
-        identity: readProcessIdentity,
-      });
+      return takeLock(lockDir(stateDir));
     },
     releaseStartLock() {
       releaseLock(lockDir(stateDir));
@@ -133,9 +158,26 @@ export function realIo(): CliIo {
       const result = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"], { encoding: "utf8" });
       const pids = parseLoopbackPids(result.stdout || "", port);
       if (pids.length === 0) return null;
-      return pids.map((pid) =>
-        describeListener({ pid, identity: readProcessIdentity(pid), folder: workingFolder(pid), root: realPath(root), parents: parentCommands(pid) }),
-      );
+      const place = realPath(root);
+      return pids.map((pid) => {
+        const see = (at: number) => {
+          const identity = readProcessIdentity(at);
+          return identity ? [{ pid: at, startedAt: identity.startedAt }] : [];
+        };
+        const opener = ancestorsOf(pid)
+          .flatMap((parent) => {
+            const identity = readProcessIdentity(parent.pid);
+            return isOpener({ identity, folder: workingFolder(parent.pid), root: place, realPath }) ? see(parent.pid).filter(({ startedAt }) => startedAt === identity?.startedAt) : [];
+          })
+          .at(0);
+        return describeListener({
+          pid,
+          identity: readProcessIdentity(pid),
+          folder: workingFolder(pid),
+          root: place,
+          ...(opener ? { opener: { ...opener, children: childrenOf(opener.pid).flatMap(see) } } : {}),
+        });
+      });
     },
     realPath(file) {
       return realPath(file);
@@ -146,6 +188,16 @@ export function realIo(): CliIo {
         return readRunningApp(await response.json());
       } catch (error) {
         return (error as Error).name === "TimeoutError" ? "silent" : null;
+      }
+    },
+    async songInProgress(port) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/jobs`, { signal: AbortSignal.timeout(ASK_LIMIT_MS) });
+        const { jobs } = (await response.json()) as { jobs?: unknown };
+        if (!response.ok || !Array.isArray(jobs)) return null;
+        return jobs.some((job: { status?: unknown } | null) => job?.status === "running" || job?.status === "queued");
+      } catch {
+        return null;
       }
     },
     setupPage() {
@@ -191,6 +243,9 @@ export function realIo(): CliIo {
       const script = 'new (require("better-sqlite3"))(":memory:")';
       return spawnSync(process.execPath, ["-e", script], { cwd: root, stdio: "ignore" }).status === 0;
     },
+    packagesPresent() {
+      return ["zod", "better-sqlite3"].every((name) => fs.existsSync(path.join(root, "node_modules", name, "package.json")));
+    },
     buildPresent() {
       return fs.existsSync(path.join(root, ".next", "BUILD_ID"));
     },
@@ -234,6 +289,125 @@ export function realIo(): CliIo {
       } catch {
         // Already gone.
       }
+    },
+    signalOnly(pid, signal) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
+    },
+    git(args, env) {
+      const result = spawnSync("git", args, {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        env: cleanEnv(process.env, {
+          // Its words are read here. And a look must not write to the copy.
+          LC_ALL: "C",
+          GIT_OPTIONAL_LOCKS: "0",
+          // Gives up on a connection that brings nothing any more.
+          GIT_HTTP_LOW_SPEED_LIMIT: "1",
+          GIT_HTTP_LOW_SPEED_TIME: "30",
+          // Nobody is there to answer a question about a password.
+          ...(isatty(0) ? {} : { GIT_TERMINAL_PROMPT: "0" }),
+          ...env,
+        }),
+      });
+      return { code: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr || result.error?.message || "" };
+    },
+    step(command, args, { shielded = false } = {}) {
+      // The program that prepares the library makes no folder, and fails when there is none yet.
+      const library: Record<string, string> = args.includes("db:migrate")
+        ? { DATA_DIR: resolveConfiguredDir(root, readEnvFiles(root, readText), "DATA_DIR", "data", process.env) }
+        : {};
+      if (library.DATA_DIR) fs.mkdirSync(library.DATA_DIR, { recursive: true });
+      return new Promise((resolve) => {
+        const child = spawn(command, args, {
+          cwd: root,
+          env: cleanEnv(process.env, library),
+          // Control-C goes to every process of the Terminal window, but not to one in a group of its own.
+          detached: shielded,
+          // Through this process, so that a step does not fail when the window it was typed in is closed.
+          stdio: [command === "git" ? "inherit" : "ignore", "pipe", "pipe"],
+        });
+        for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+          from?.on("data", (chunk: Buffer) => {
+            to.write(chunk);
+            appendLog(chunk.toString("utf8"));
+          });
+        }
+        child.on("error", (error) => {
+          process.stderr.write(`${error.message}\n`);
+          appendLog(`${error.message}\n`);
+          resolve({ code: 1 });
+        });
+        child.on("close", (code) => resolve({ code: code ?? 1 }));
+      });
+    },
+    appendLog,
+    beginUpdate() {
+      return takeLock(updateLockDir(stateDir));
+    },
+    holdSignals() {
+      for (const signal of ["SIGINT", "SIGHUP"] as const) process.on(signal, ignoreSignal);
+    },
+    endUpdate() {
+      for (const signal of ["SIGINT", "SIGHUP"] as const) process.off(signal, ignoreSignal);
+      releaseLock(updateLockDir(stateDir));
+    },
+    updateRunning() {
+      return lockIsHeld(updateLockDir(stateDir), readProcessIdentity);
+    },
+    startedByApp() {
+      return !detached && ancestorsOf(process.pid).some(({ command }) => /^\S*node\S*\s/.test(command) && commandHasMarker(command, SUPERVISOR_MARKER));
+    },
+    spawnUpdate(args) {
+      const child = spawn(process.execPath, ["--experimental-strip-types", mainPath, "update", ...args], {
+        cwd: root,
+        detached: true,
+        stdio: "ignore",
+        env: cleanEnv(process.env, {
+          WAVESMITH_UPDATE_DETACHED: "1",
+          WAVESMITH_UPDATE_FROM: ancestorsOf(process.pid).map(({ pid }) => pid).join(","),
+        }),
+      });
+      child.on("error", () => {
+        // Then it has no number either, which is what the caller looks at.
+      });
+      child.unref();
+      return child.pid ?? null;
+    },
+    hasKeptBuild: () => hasKeptBuild(root),
+    keptCommit: () => keptCommit(root),
+    keepBuild: (commit) => keepBuild(root, commit),
+    putBuildBack: () => putBuildBack(root),
+    dropKeptBuild: () => dropKeptBuild(root),
+    ancestors() {
+      return [...cameFrom, ...ancestorsOf(process.pid).map(({ pid }) => pid)];
+    },
+    programsAt(program) {
+      const place = realPath(program);
+      const listed = spawnSync("ps", ["-axo", "pid=,comm="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).stdout || "";
+      const found: { pid: number; startedAt: string }[] = [];
+      for (const line of listed.split("\n")) {
+        const [, pid, name] = /^\s*(\d+)\s+(.*)$/.exec(line) ?? [];
+        if (!pid || !name || path.basename(name) !== path.basename(program)) continue;
+        const identity = readProcessIdentity(Number(pid));
+        // The name is only where to look. The file it runs from is the proof.
+        if (identity?.executable && realPath(identity.executable) === place) found.push({ pid: Number(pid), startedAt: identity.startedAt });
+      }
+      return found;
+    },
+    otherMenuBarApps(app) {
+      const listed = spawnSync("ps", ["-axo", "comm="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).stdout || "";
+      const running = listed.split("\n").flatMap((name) => /^(\/.*\.app)\/Contents\/MacOS\/Wavesmith$/.exec(name.trim())?.[1] ?? []);
+      return [...new Set(["/Applications/Wavesmith.app", ...running])].filter(
+        (place) => realPath(place) !== realPath(app) && (readText(path.join(place, "Contents/Info.plist")) ?? "").includes("<string>com.wavesmith.menubar</string>"),
+      );
+    },
+    openApp(app) {
+      spawnSync("open", ["-g", app], { stdio: "ignore" });
     },
     openUrl(url) {
       const command = process.platform === "darwin" ? "open" : "xdg-open";
@@ -312,16 +486,26 @@ function workingFolder(pid: number): string | null {
   return folder ? realPath(folder.slice(1)) : null;
 }
 
-/** The commands above a process: pnpm, and above that what started pnpm. */
-function parentCommands(pid: number): string[] {
+/** The processes above one: pnpm, and above that what started pnpm. */
+function ancestorsOf(pid: number): { pid: number; command: string }[] {
   const ask = (field: string, of: number) =>
     (spawnSync("ps", ["-o", `${field}=`, "-p", String(of)], { encoding: "utf8" }).stdout || "").trim();
-  const commands: string[] = [];
-  for (let at = Number(ask("ppid", pid)); at > 1 && commands.length < 6; at = Number(ask("ppid", at))) {
-    commands.push(ask("args", at));
+  const found: { pid: number; command: string }[] = [];
+  for (let at = Number(ask("ppid", pid)); at > 1 && found.length < 8; at = Number(ask("ppid", at))) {
+    found.push({ pid: at, command: ask("args", at) });
   }
-  return commands;
+  return found;
 }
+
+function childrenOf(pid: number): number[] {
+  const listed = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).stdout || "";
+  return listed
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .flatMap(([child, parent]) => (child && parent === pid ? [child] : []));
+}
+
+const ignoreSignal = () => {};
 
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

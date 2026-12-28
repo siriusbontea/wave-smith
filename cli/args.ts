@@ -9,7 +9,8 @@ export const USAGE = `Wavesmith runs on this computer. The app stays on http://1
   wavesmith stop                  Stop Wavesmith
   wavesmith status                Say whether it is running
   wavesmith open                  Open http://127.0.0.1:3000
-  wavesmith update                Download updates and keep your songs and settings
+  wavesmith update                Get the newest version and start again. Songs and settings stay
+  wavesmith update --check        Only say whether there is a newer version
   wavesmith doctor                Check this computer and print a fix for each problem
   wavesmith doctor --deep         Also ask Grok Build if it is signed in (uses a little of the pool and counts in Settings)
   wavesmith logs                  Show the recent log (-f follows it)
@@ -45,6 +46,12 @@ export interface Flags {
   deleteData: boolean;
   deleteWeights: boolean;
   deep: boolean;
+  /** update: only ask. */
+  check: boolean;
+  /** update --check and status: one line for a program. */
+  json: boolean;
+  /** update: go on without the program that started it. */
+  background: boolean;
 }
 
 export type ParseResult =
@@ -70,7 +77,11 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     deleteData: false,
     deleteWeights: false,
     deep: false,
+    check: false,
+    json: false,
+    background: false,
   };
+  const unknown = (arg: string): ParseResult => ({ ok: false, exitCode: 1, message: `Unknown option: ${arg}\n\n${USAGE}` });
   const positionals: string[] = [];
   for (const arg of rest) {
     if (arg === "--no-open") flags.noOpen = true;
@@ -79,13 +90,19 @@ export function parseArgs(argv: readonly string[]): ParseResult {
     else if (arg === "--delete-data") flags.deleteData = true;
     else if (arg === "--delete-weights") flags.deleteWeights = true;
     else if (arg === "--deep") {
-      if (command !== "doctor") {
-        return { ok: false, exitCode: 1, message: `Unknown option: ${arg}\n\n${USAGE}` };
-      }
+      if (command !== "doctor") return unknown(arg);
       flags.deep = true;
+    } else if (arg === "--check" || arg === "--background") {
+      if (command !== "update") return unknown(arg);
+      flags[arg === "--check" ? "check" : "background"] = true;
+    } else if (arg === "--json") {
+      if (command !== "update" && command !== "status") return unknown(arg);
+      flags.json = true;
     } else if (arg.startsWith("-")) {
-      return { ok: false, exitCode: 1, message: `Unknown option: ${arg}\n\n${USAGE}` };
+      return unknown(arg);
     } else positionals.push(arg);
   }
+  // An update prints what its steps print. Only the question has one answer.
+  if (command === "update" && flags.json && !flags.check) return unknown("--json, without --check");
   return { ok: true, command, flags, rest: positionals };
 }

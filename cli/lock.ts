@@ -1,5 +1,5 @@
 /**
- * cli/lock.ts — one start at a time.
+ * cli/lock.ts — one start at a time, and one update.
  * mkdir is atomic. A second start sees the directory and does not spawn.
  * A lock whose owner is gone or is not this command can be taken.
  */
@@ -10,6 +10,16 @@ import { SUPERVISOR_MARKER, isOurProcess, type ProcessIdentity } from "./identit
 
 export function lockDir(stateDir: string): string {
   return path.join(stateDir, "start.lock");
+}
+
+/** One update at a time. It holds this for as long as it runs, and the start lock only while it starts. */
+export function updateLockDir(stateDir: string): string {
+  return path.join(stateDir, "update.lock");
+}
+
+/** Held by a process that is still there. */
+export function lockIsHeld(dir: string, identity: (pid: number) => ProcessIdentity | null): boolean {
+  return fs.existsSync(dir) && !lockIsStale(dir, identity);
 }
 
 export function tryAcquireLock(dir: string): boolean {

@@ -5,8 +5,9 @@
  * the models on this computer required when they are not. It opens the library
  * file read-only, and never returns or prints a key.
  */
-import Database from "better-sqlite3";
+import type DatabaseClass from "better-sqlite3";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { childEnv, type EnvText } from "./envfile.ts";
 
@@ -24,13 +25,15 @@ export const CLI_HOSTED_ENGINES: Record<string, { name: string; keyEnv: string; 
 
 function selected(dbPath: string): string | null {
   if (!fs.existsSync(dbPath)) return null;
-  let db: Database.Database | null = null;
+  let db: DatabaseClass.Database | null = null;
   try {
+    // Only here: stop and update must run when an update was cut short and the packages are gone.
+    const Database = createRequire(import.meta.url)("better-sqlite3") as typeof DatabaseClass;
     db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 2000 });
     const row = db.prepare("SELECT value FROM settings WHERE key = 'music_engine'").get() as { value?: unknown } | undefined;
     return typeof row?.value === "string" ? row.value : null;
   } catch {
-    // No settings table yet, or a file that cannot be read: the default engine.
+    // No settings table yet, a file that cannot be read, or no packages: the default engine.
     return null;
   } finally {
     db?.close();

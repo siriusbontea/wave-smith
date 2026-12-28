@@ -8,7 +8,7 @@
  * Node on the PATH, where a new Terminal may not have them, and it neither closes
  * the setup page a failed run leaves on port 3000 nor builds the menu bar app.
  *
- * A running copy has to be stopped first. The texts around the line say so.
+ * It stops a running copy itself, and starts it again at the end.
  *
  * The app imports it through lib/setup/setup-command.ts. It is here because the
  * wavesmith command cannot load files from lib/ without a warning from Node.

@@ -148,23 +148,23 @@ Then:
 
 | Command | What it does |
 |---------|----------------|
-| `wavesmith start` | Start the engine and the app, then open the browser |
+| `wavesmith start` | Start the engine and the app, then open the browser. If the files are newer than the build, it builds first. If an older Wavesmith is still running after an update, it is restarted. If it is making a song, it is left running, and the command says so |
 | `wavesmith stop` | Stop them |
 | `wavesmith status` | Say whether they are running |
 | `wavesmith open` | Open http://127.0.0.1:3000 |
-| `wavesmith update` | Stop the app if it is running, update, then start it again. Songs and `.env` stay. If `wavesmith start` says that the Wavesmith that is running is older, type `wavesmith stop`, then `wavesmith start` |
+| `wavesmith update` | Get the newest version, and start again if Wavesmith was running. Songs and `.env` stay. If nothing is newer, or a song is being made, nothing is changed, and it says so. An update that did not finish is finished. If a step does not work, the version from before is put back and started again. On a Mac, the menu bar app is built again too |
+| `wavesmith update --check` | Only say whether there is a newer version. It changes nothing |
 | `wavesmith doctor` | Check this computer and print a fix for each problem |
 | `wavesmith logs` | Show the recent log |
 | `wavesmith uninstall` | Remove the app. It asks before deleting songs or models, with the size of each, and waits for your answer. See below for what stays |
 
-The installer is safe to run again, and it keeps your songs. It says what it is doing at each step. Stop Wavesmith first, then run it from the folder Wavesmith is in:
+The installer is safe to run again, and it keeps your songs. It says what it is doing at each step. Run it from the folder Wavesmith is in:
 
 ```bash
-wavesmith stop
 cd ~/Wavesmith && ./scripts/install.sh
 ```
 
-While Wavesmith is running, the installer stops and says so, because it changes the files that are in use.
+If Wavesmith is running, the installer stops it before it changes the files that are in use, and starts it again at the end. While a song is being made it leaves Wavesmith running, and says so. To update, `wavesmith update` is enough.
 
 It works on the folder it is in, also when that folder came from a ZIP file; it can then not update it, and says so. If `WAVESMITH_HOME` is set, it works on that folder instead.
 
@@ -284,7 +284,7 @@ It also suggests a **planning model**. That is the part of the music engine that
 
 - **Download** gets Small or Large and shows progress. You can cancel. What has arrived stays on the disk, and **Remove files** deletes it; both ask first. A download is refused when the disk has too little room, while setup is running, and when the engine says the computer has too little memory for the model.
 - **Use** selects any model that is on the computer. If it is larger than the engine suggests, Settings warns you but does not stop you. It takes over the next time the engine loads its models: after you stop and start Wavesmith, or when you make a song longer.
-- If the files of the selected model are damaged, another one is used, and Settings and the song's job say so. If Standard is missing altogether, no song is started: the engine would download several GB without showing it. Settings and the job show the line to type in Terminal. It runs the installer again (`scripts/install.sh`), which downloads what is missing and updates a copy without local changes. Stop Wavesmith first, with `wavesmith stop`.
+- If the files of the selected model are damaged, another one is used, and Settings and the song's job say so. If Standard is missing altogether, no song is started: the engine would download several GB without showing it. Settings and the job show the line to type in Terminal. It runs the installer again (`scripts/install.sh`), which downloads what is missing and updates a copy without local changes. If Wavesmith is running, the installer stops it and starts it again.
 - Sizes come from the installed files and from Hugging Face, the memory figures from the engine's source. Whether a model was tried with Wavesmith is said next to it in Settings.
 - The figures are for the planning model alone. The whole engine with Standard takes 23 GB at rest and 36 to 37 GB at its peak, measured on one Mac. With Large, on a 32 GB Mac with other programs open, the models loaded, but the song was stopped while its sound was being written, because the startup disk was running out of room for memory. The engine still suggests Large for such a Mac. Wavesmith suggests only a model it has finished a song with, and that is Standard.
 - Demo mode only shows the chip and the memory, with an estimate.
@@ -411,7 +411,7 @@ The script starts its own copy on port 3190 with a temporary library. It does no
 wavesmith start
 ```
 
-Same URLs: the app on **127.0.0.1:3000**, the engine on **127.0.0.1:8001**. `wavesmith update` pulls, installs, migrates, and rebuilds without deleting `data/` or `.env`. `./scripts/start.sh` is the same production bind if you are already in the checkout.
+Same URLs: the app on **127.0.0.1:3000**, the engine on **127.0.0.1:8001**. `wavesmith update` asks the git address that Wavesmith was installed from. Then it stops the app, pulls, installs, migrates, rebuilds and starts it again, without deleting `data/` or `.env`. While a song is being made it changes nothing. How the last update went is in `wavesmith logs`. Wavesmith asks for updates only when you type the command. `./scripts/start.sh` is the same production bind if you are already in the checkout.
 
 ---
 

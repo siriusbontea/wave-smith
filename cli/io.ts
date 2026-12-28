@@ -7,6 +7,7 @@ import type { Flags } from "./args.ts";
 import type { ProcessIdentity } from "./identity.ts";
 import type { ShortDisk } from "./memory-room.ts";
 import type { HostedChoice } from "./music-engine.ts";
+import type { GitAnswer } from "./origin.ts";
 import type { PortListener, RunningApp } from "./running-copy.ts";
 
 export interface CommandProbe {
@@ -27,6 +28,8 @@ export interface CliIo {
   /** When a file was last written, in milliseconds. Null when it is not there. */
   modifiedAt(path: string): number | null;
   writeText(path: string, data: string): void;
+  /** Never stops the command: false when it can't be written, as on a full disk. What was there before is then still there. */
+  replaceText(path: string, data: string): boolean;
   remove(path: string): void;
   /** False when something is left in the folder. It then stays. */
   removeIfEmpty(folder: string): boolean;
@@ -46,6 +49,8 @@ export interface CliIo {
   loopbackListeners(port: number): PortListener[] | null;
   /** Asks what answers on a port. Null when it is not Wavesmith. "silent" when there is no answer in time. */
   runningApp(port: number): Promise<RunningApp | "silent" | null>;
+  /** The app is making something, or something is waiting for its turn. Null when it doesn't say. */
+  songInProgress(port: number): Promise<boolean | null>;
   /** With symbolic links resolved. The path itself when it can't be. */
   realPath(file: string): string;
   /**
@@ -62,6 +67,8 @@ export interface CliIo {
   libraryLoads(): boolean;
   /** The hosted music engine selected in Settings, or null for this computer. */
   hostedEngine(): HostedChoice | null;
+  /** The packages that every start needs. An update or install that was cut short can leave them out. */
+  packagesPresent(): boolean;
   buildPresent(): boolean;
   /** The id of the build on the disk. Null when there is none. */
   buildId(): string | null;
@@ -70,7 +77,39 @@ export interface CliIo {
   exec(command: string, args: string[]): { code: number };
   spawnSupervisor(extra: Record<string, string>): number | null;
   supervise(flags: Pick<Flags, "noOpen">): Promise<number>;
+  /** To the process and to the group it leads. */
   signal(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
+  /** To that one process. */
+  signalOnly(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
+  /** One quiet question to git, in the folder of this copy. */
+  git(args: string[], env?: Record<string, string>): GitAnswer;
+  /** A step of an update. What it prints is shown and goes to the log. */
+  step(command: string, args: string[], options?: { /** Control-C does not reach it. */ shielded?: boolean }): Promise<{ code: number }>;
+  appendLog(text: string): void;
+  /** False when another update is running. */
+  beginUpdate(): boolean;
+  /** From here until endUpdate, Control-C and a closed Terminal window end only the step that is running. */
+  holdSignals(): void;
+  endUpdate(): void;
+  updateRunning(): boolean;
+  /** This command was started by the app of a running Wavesmith, and would end with it. */
+  startedByApp(): boolean;
+  /** `wavesmith update` as a process of its own, which outlives the one that started it. */
+  spawnUpdate(args: string[]): number | null;
+  /** cli/kept-build.ts */
+  hasKeptBuild(): boolean;
+  keptCommit(): string | null;
+  keepBuild(commit: string): boolean;
+  putBuildBack(): void;
+  dropKeptBuild(): void;
+  /** The processes that led to this command, nearest first. */
+  ancestors(): number[];
+  /** Processes that run the program at this path. Its name alone does not count. */
+  programsAt(program: string): { pid: number; startedAt: string }[];
+  /** Menu bar apps of Wavesmith at other places than this one: in /Applications, and any that is open. */
+  otherMenuBarApps(app: string): string[];
+  /** Opens a Mac app without bringing it to the front. */
+  openApp(app: string): void;
   openUrl(url: string): void;
   isTty(): boolean;
   /** Waits for a line. Null when there is no answer: the input ended, or could not be read, which is then said. */

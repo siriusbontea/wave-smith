@@ -9,6 +9,7 @@ import path from "node:path";
 import { engineIsInstalled } from "./engine-installed.ts";
 import { childEnv, readEnvFiles } from "./envfile.ts";
 import { readProcessIdentity } from "./identity.ts";
+import { dropKeptBuild } from "./kept-build.ts";
 import { lockDir, releaseLock } from "./lock.ts";
 import { portFrom, serializePid } from "./pid.ts";
 import { repoRoot, stateDirectory } from "./paths.ts";
@@ -64,8 +65,11 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
   };
 
   // The parent holds the lock for a background start. Foreground is the parent, so it lets go once the port is up.
+  // Once: later the lock may belong to the start that ends this copy.
+  let holdsLock = process.env.WAVESMITH_DAEMON !== "1";
   const releaseOwnedLock = () => {
-    if (process.env.WAVESMITH_DAEMON === "1") return;
+    if (!holdsLock) return;
+    holdsLock = false;
     releaseLock(lockDir(stateDir));
   };
 
@@ -139,6 +143,8 @@ export async function supervise(options: { noOpen: boolean }): Promise<number> {
 
   const ready = await waitFor(`http://127.0.0.1:${port}/api/health`, 120_000);
   releaseOwnedLock();
+  // It answers, so the build that an update set aside is not needed any more.
+  if (ready) dropKeptBuild(root);
   const open = !options.noOpen && process.env.WAVESMITH_NO_OPEN !== "1";
   if (ready && open) openBrowser(`http://127.0.0.1:${port}`);
   if (!ready) process.stdout.write("Wavesmith has not answered /api/health yet. It is still starting.\n");
